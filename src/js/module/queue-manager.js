@@ -35,7 +35,10 @@ const QUEUE_OPEN_DWELL_MS = 160;
         // まだ取得できていない時は空で返ってくる。届いたら一度だけ描き直す。
         const entries = window.YTMLyrics.queue(currentId, () => {
           this._renderedSignature = null;
+          if (this._targetContainer) this._targetContainer._renderedSignature = null;
           this.syncQueue();
+          const target = this._targetContainer;
+          if (target && target.isConnected) this.syncQueue(target);
         }) || [];
         for (const entry of entries) {
           const key = this._normalizeTitleForQueue(entry.title);
@@ -335,11 +338,17 @@ const QUEUE_OPEN_DWELL_MS = 160;
 
     onSongChanged: function () {
       this.syncQueue();
+      const syncTarget = () => {
+        const target = this._targetContainer;
+        if (target && target.isConnected) this.syncQueue(target);
+      };
+      syncTarget();
       [500, 1000, 2000, 3000].forEach(ms => {
         setTimeout(() => {
           if (ui.queuePanel && ui.queuePanel.classList.contains('visible')) {
             this.syncQueue();
           }
+          syncTarget();
         }, ms);
       });
     },
@@ -354,9 +363,15 @@ const QUEUE_OPEN_DWELL_MS = 160;
         // ちらつき＋スクロール位置リセットが起きていた。
         // 監視は selected の変化に絞り、さらにデバウンスする。
         this.observer = new MutationObserver(() => {
-          if (!ui.queuePanel || !ui.queuePanel.classList.contains('visible')) return;
+          const mainVisible = !!(ui.queuePanel && ui.queuePanel.classList.contains('visible'));
+          const target = (this._targetContainer && this._targetContainer.isConnected)
+            ? this._targetContainer : null;
+          if (!mainVisible && !target) return;
           clearTimeout(this._syncDebounce);
-          this._syncDebounce = setTimeout(() => this.syncQueue(), 120);
+          this._syncDebounce = setTimeout(() => {
+            if (mainVisible) this.syncQueue();
+            if (target) this.syncQueue(target);
+          }, 120);
         });
       }
       if (originalQueue && this.observer && !this._isObserving) {
@@ -377,11 +392,12 @@ const QUEUE_OPEN_DWELL_MS = 160;
       }
     },
 
-    syncQueue: function () {
-      if (!ui.queuePanel) return;
+    syncQueue: function (targetContainer = null) {
+      const container = targetContainer || ui.queuePanel?.querySelector('.queue-list-content');
+      if (!container) return;
+      if (targetContainer) this._targetContainer = targetContainer;
+      const renderedSignature = targetContainer ? container._renderedSignature : this._renderedSignature;
       if (!this.observer) this.startObserver();
-
-      const container = ui.queuePanel.querySelector('.queue-list-content');
       // 行に videoId とサムネイルを写してもらってから読む(page/queue-bridge.js)
       document.dispatchEvent(new CustomEvent('ytmi-queue-stamp'));
       const allRawItems = document.querySelectorAll('ytmusic-player-queue-item');
@@ -395,7 +411,8 @@ const QUEUE_OPEN_DWELL_MS = 160;
         // 曲の切り替わり中、YTM は selected を一瞬外す。
         // ここで 0 に落とすとキューの先頭を「再生中」として描き直してしまい、
         // 曲送りのたびにリストが頭に飛ぶ。既に描画済みなら更新を見送る。
-        if (this._renderedSignature) return;
+        // BitChord の Up Next 側でも同じガードが要る(コンテナごとに署名を持つ)。
+        if (renderedSignature) return;
         currentIndex = 0;
       }
 
@@ -414,8 +431,9 @@ const QUEUE_OPEN_DWELL_MS = 160;
       const signature = targetItems.length
         ? `${pastItems.map(itemSignature).join('|')}#${targetItems.map(itemSignature).join('|')}`
         : '';
-      if (signature && signature === this._renderedSignature) return;
-      this._renderedSignature = signature;
+      if (signature && signature === renderedSignature) return;
+      if (targetContainer) container._renderedSignature = signature;
+      else this._renderedSignature = signature;
 
       container.innerHTML = '';
       const queueIndex = this._buildQueueIndex();
@@ -424,7 +442,7 @@ const QUEUE_OPEN_DWELL_MS = 160;
       // (これから流れる曲と同じ曲が前にあっても消さない)
       const seenPast = new Set();
       pastItems.forEach((item) => {
-        const row = this._buildQueueRow(item, queueIndex, { past: true });
+        const row = this._buildQueueRow(item, queueIndex, { past: true, sourceContainer: targetContainer });
         if (!row || seenPast.has(row.dedupeKey)) return;
         seenPast.add(row.dedupeKey);
         container.appendChild(row.el);
@@ -478,7 +496,7 @@ const QUEUE_OPEN_DWELL_MS = 160;
         }
         renderedCount += 1;
 
-        const row = this._buildQueueRow(item, queueIndex, { playing: isPlaying });
+        const row = this._buildQueueRow(item, queueIndex, { playing: isPlaying, sourceContainer: targetContainer });
         container.appendChild(row.el);
       });
 
@@ -491,7 +509,7 @@ const QUEUE_OPEN_DWELL_MS = 160;
 
     // キューの 1 行。再生中(playing)・再生済み(past)で見た目だけ変える。
     // 押すと YTM のキューのその曲を再生する。
-    _buildQueueRow: function (item, queueIndex, { playing = false, past = false } = {}) {
+    _buildQueueRow: function (item, queueIndex, { playing = false, past = false, sourceContainer = null } = {}) {
       const titleEl = item.querySelector('.song-title');
       const artistEl = item.querySelector('.byline');
       const imgEl = item.querySelector('.thumbnail img');
@@ -573,8 +591,25 @@ const QUEUE_OPEN_DWELL_MS = 160;
         } else {
           item.click();
         }
-        setTimeout(() => this.syncQueue(), 500);
+        setTimeout(() => {
+          this.syncQueue();
+          if (sourceContainer && sourceContainer.isConnected) this.syncQueue(sourceContainer);
+        }, 500);
       };
+
+      // BitChord の「次へ」パネルでは行をキーボードで選べるようにする
+      // (メイン側のキューは従来どおりマウス操作のみにしておく)。
+      if (sourceContainer) {
+        row.tabIndex = 0;
+        row.setAttribute?.('role', 'button');
+        if (isPlaying) row.setAttribute?.('aria-current', 'true');
+        row.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            row.click();
+          }
+        });
+      }
 
       return { el: row, dedupeKey: videoId || uniqueKey };
     }

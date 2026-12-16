@@ -140,7 +140,7 @@ test('同じ曲のままジャケットだけ変わったら差し替える(動�
 test('新しいジャケットが読み終わるまで前のジャケットを外さない', () => {
   const meta = sliceBetween('function updateArtworkUI(meta) {', 'function updateArtistLink(meta) {')
   // 差し替えは placeArtwork の中だけ
-  assert.equal(meta.split('ui.artwork.replaceChildren(img)').length - 1, 1)
+  assert.equal(meta.split('ui.artwork.replaceChildren(').length - 1, 1)
   assert.match(meta, /img\.onload = \(\) => \{\s*if \(bgToken !== _bgLoadToken\) return;[^\n]*\n\s*placeArtwork\(\);/)
   assert.match(meta, /setTimeout\(placeArtwork, ARTWORK_SWAP_MAX_WAIT_MS\)/)
   // 初めての曲(前のジャケットが無い)はすぐ置く

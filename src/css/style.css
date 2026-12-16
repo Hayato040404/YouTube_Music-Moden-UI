@@ -1,4 +1,22 @@
 @font-face {
+  font-family: "DM Sans";
+  src: url("chrome-extension://__MSG_@@extension_id__/src/assets/fonts/dm-sans-latin-ext.woff2") format("woff2");
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "DM Sans";
+  src: url("chrome-extension://__MSG_@@extension_id__/src/assets/fonts/dm-sans-latin.woff2") format("woff2");
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
   font-family: "InterVariable";
   src: url("chrome-extension://__MSG_@@extension_id__/src/assets/fonts/InterVariable.woff2") format("woff2");
   font-weight: 100 900;
@@ -682,7 +700,7 @@ body.ytm-custom-layout ytmusic-av-toggle[playback-mode=ATV_PREFERRED] .song-butt
      完全に潜っていた(実機で確認)。 */
   width: var(--ytm-artwork-size);
   aspect-ratio: 1;
-  border-radius: calc(16px * var(--ytm-ui-scale));
+  border-radius: calc(10px * var(--ytm-ui-scale));
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
   overflow: hidden;
   margin-bottom: calc(30px * var(--ytm-ui-scale));
@@ -695,7 +713,7 @@ body.ytm-custom-layout ytmusic-av-toggle[playback-mode=ATV_PREFERRED] .song-butt
 /* 一時停止中はジャケットを縮める(Apple Music 風)。狭い画面の小さな絵は除く */
 @media (min-width: 901px) {
   body.ytm-music-paused #ytm-artwork-container {
-    transform: scale(0.82);
+    transform: scale(0.92);
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
     transition: transform 0.45s cubic-bezier(0.32, 0.72, 0, 1), box-shadow 0.45s ease;
   }
@@ -723,12 +741,12 @@ body.ytm-custom-layout ytmusic-av-toggle[playback-mode=ATV_PREFERRED] .song-butt
 }
 
 #ytm-custom-title {
-  font-size: calc(32px * var(--ytm-ui-scale));
-  font-weight: 900;
+  font-size: calc(24px * var(--ytm-ui-scale));
+  font-weight: 700;
   color: #fff;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
   line-height: 1.2;
-  text-shadow: 0 4px 10px rgba(0, 0, 0, 0.5);
+  text-shadow: none;
 
 
   word-break: normal;
@@ -753,8 +771,8 @@ body.ytm-custom-layout ytmusic-av-toggle[playback-mode=ATV_PREFERRED] .song-butt
 }
 
 #ytm-custom-artist {
-  font-size: calc(20px * var(--ytm-ui-scale));
-  font-weight: 600;
+  font-size: calc(16px * var(--ytm-ui-scale));
+  font-weight: 400;
   color: rgba(255, 255, 255, 0.7);
   margin-bottom: 0px;
   transition: opacity 0.5s ease, visibility 0.5s ease;
@@ -2037,6 +2055,41 @@ body.ytm-custom-layout.ytm-no-lyrics #ytm-meaning-panel {
   will-change: transform, opacity;
 }
 
+/* BitChord の歌詞表示: 太めのシステム書体、詰めた行間、現在行を白く強調し、
+   ほかの行は一定の濃さで表示する。アニメーション字幕と動画モードは対象外。 */
+body.ytm-custom-layout:not(.ytm-animated-caption-mode) #my-lyrics-container:not(.moviemode) .lyric-line {
+  font-family: Inter, Pretendard, system-ui, sans-serif;
+  font-size: calc(34px * var(--ytm-ui-scale));
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  margin-bottom: calc(24px * var(--ytm-ui-scale));
+  color: #fff;
+  opacity: 0.46;
+  transform: none;
+  text-shadow: none;
+  transition: opacity 0.35s ease, color 0.35s ease, transform 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.ytm-custom-layout:not(.ytm-animated-caption-mode) #my-lyrics-container:not(.moviemode) .lyric-line.active {
+  color: #fff;
+  opacity: 1;
+  transform: scale(1.02);
+  text-shadow: none;
+}
+
+body.ytm-custom-layout.ytm-music-paused:not(.ytm-animated-caption-mode)
+  #my-lyrics-container:not(.moviemode) .lyric-line.active {
+  opacity: 0.84;
+  transform: none;
+}
+
+/* 歌詞本文を一枚のレイヤーとして薄くする既存設定も同じ濃さに揃える。 */
+body.ytm-custom-layout:not(.ytm-animated-caption-mode):not(.ytm-singer-colors-enabled):not(.ytm-no-timestamp)
+  #my-lyrics-container:not(.moviemode) .lyric-line:not(.active) .lyric-main {
+  opacity: 1;
+}
+
 /* 通常は再生済みの行も残す。消す設定は完了時刻のクラスで別に制御する。 */
 body.ytm-custom-layout #my-lyrics-container .lyric-line.lyric-past {
   opacity: 0.3;
@@ -2064,7 +2117,7 @@ body.ytm-custom-layout.ytm-fade-past-lyrics:not(.ytm-lyric-card-selecting) #my-l
   transform-origin: right;
 }
 
-.lyric-line.empty-line {
+.lyric-line.empty-line:not(.instrumental-gap) {
   display: none;
 }
 
@@ -2390,6 +2443,123 @@ body.ytm-custom-layout.ytm-apple-sync .lyric-line.ytm-word-sync:not(.active) .ly
   background-image: none;
   -webkit-text-fill-color: currentColor;
   text-shadow: none;
+}
+
+/* Empty-state and instrumental gap UI follow BitChord's persistent lyrics panel. */
+body.ytm-custom-layout.ytm-no-lyrics #ytm-custom-wrapper {
+  gap: min(8vw, calc(90px * var(--ytm-ui-scale)));
+}
+
+body.ytm-custom-layout.ytm-no-lyrics #ytm-custom-left-col {
+  transform: none;
+}
+
+body.ytm-custom-layout.ytm-no-lyrics #ytm-lyrics-stage.ytm-lyrics-stage-empty {
+  display: flex !important;
+  align-items: stretch;
+  justify-content: center;
+  min-height: 0;
+  transform: none;
+}
+
+body.ytm-custom-layout.ytm-no-lyrics #my-lyrics-container.ytm-lyrics-empty {
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 24px;
+  mask-image: none;
+}
+
+.lyrics-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 360px;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.68);
+  font-family: Inter, Pretendard, system-ui, sans-serif;
+  font-size: calc(14px * var(--ytm-ui-scale));
+  line-height: 1.5;
+}
+
+.lyrics-empty-hint {
+  color: rgba(255, 255, 255, 0.68);
+}
+
+.lyrics-empty-title {
+  color: #fff;
+  font-size: calc(22px * var(--ytm-ui-scale));
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.lyric-line.instrumental-gap {
+  display: flex;
+  min-height: 1.5em;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  transform: none;
+  text-align: center;
+}
+
+.instrumental-gap::before {
+  content: '♪';
+  color: #fff;
+  font-size: 0.72em;
+  line-height: 1;
+}
+
+.instrumental-label {
+  margin-top: 5px;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 0.38em;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
+.lyric-line.instrumental-gap.active {
+  opacity: 1;
+  text-shadow: none;
+}
+
+/* BitChord-style compact provider controls and a quiet loading indicator. */
+#ytm-lyrics-source-debug {
+  border-radius: 10px;
+  font-family: Inter, Pretendard, system-ui, sans-serif;
+}
+
+.ytm-upload-menu {
+  border-radius: 12px;
+  font-family: Inter, Pretendard, system-ui, sans-serif;
+}
+
+.ytm-upload-menu-item {
+  border-radius: 8px;
+}
+
+.lyric-loading {
+  font-size: 0;
+  text-shadow: none;
+}
+
+.lyric-loading::before {
+  content: '';
+  width: 20px;
+  height: 20px;
+  border: 2px solid rgba(255, 255, 255, 0.2);
+  border-top-color: rgba(255, 255, 255, 0.9);
+  border-radius: 50%;
+  animation: ytmLyricsSpin 0.8s linear infinite;
+}
+
+@keyframes ytmLyricsSpin {
+  to { transform: rotate(360deg); }
 }
 
 /* 「新ソースのみ」の補足。ピル群の下に、通常の説明より一段落として置く。 */
@@ -3580,9 +3750,22 @@ tp-yt-paper-listbox.ytmusic-menu-popup-renderer {
 .ytm-offset-value {
   flex: 1;
   text-align: center;
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: rgba(255, 255, 255, 0.78);
+  color: rgba(255, 255, 255, 0.92);
+}
+
+/* この曲に保存済みかどうかが一目で分かる小さな注記 */
+.ytm-offset-track-status {
+  padding: 0 8px 8px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.ytm-offset-track-status.is-saved {
+  color: rgba(140, 220, 160, 0.85);
 }
 
 .ytm-offset-reset {
@@ -6993,4 +7176,860 @@ body.ytm-custom-layout.ytmi-nav-yield ytmusic-nav-bar:not(:has(ytmusic-search-bo
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
+}
+
+
+/* ============================================================================
+ * BitChord/web FullScreenPlayer & LyricsPanel Exact Port
+ * ============================================================================ */
+
+@font-face {
+  font-family: "BitChord SF Pro Display";
+  src: url("chrome-extension://__MSG_@@extension_id__/src/assets/fonts/sf-pro-display-regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: block;
+  unicode-range: U+0000-024F, U+0259, U+02B0-036F, U+0370-03FF, U+0400-052F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF,
+    U+2100-214F, U+2190-21FF, U+2212, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "BitChord SF Pro Display";
+  src: url("chrome-extension://__MSG_@@extension_id__/src/assets/fonts/sf-pro-display-bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: block;
+  unicode-range: U+0000-024F, U+0259, U+02B0-036F, U+0370-03FF, U+0400-052F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF,
+    U+2100-214F, U+2190-21FF, U+2212, U+FEFF, U+FFFD;
+}
+
+/* Hide YTM's bottom player bar while BitChord full-screen player is active */
+body.ytm-custom-layout ytmusic-player-bar,
+body.ytm-custom-layout ytmusic-miniplayer,
+body.ytm-custom-layout [data-ytmi-bar],
+body.ytm-custom-layout #ytmi-fallback-bar {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* MeshBackdrop */
+body.ytm-custom-layout #ytm-custom-bg {
+  position: fixed !important;
+  inset: 0 !important;
+  background: #343438 !important;
+  filter: none !important;
+  transform: none !important;
+}
+
+body.ytm-custom-layout #ytm-fluid-bg {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  display: block !important;
+  pointer-events: none !important;
+}
+
+body.ytm-custom-layout #ytm-fluid-bg.ytm-mesh-fallback::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0.06;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* FullScreenPlayer root & tokens */
+body.ytm-custom-layout #ytm-custom-wrapper[data-full-screen] {
+  --bc-font: "DM Sans", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --systemPrimary: #ffffffeb;
+  --systemSecondary: #ffffffa3;
+  --systemTertiary: #ffffff66;
+  --systemQuaternary: #ffffff2e;
+  --systemQuinary: #ffffff1a;
+  --keyColor: #fa586a;
+  --art: min(32vw, calc(100dvh - 330px), 720px);
+
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 9949 !important;
+  isolation: isolate;
+  overflow: hidden !important;
+  color: var(--systemPrimary);
+  font-family: var(--bc-font);
+
+  display: grid !important;
+  align-items: center !important;
+  justify-content: center !important;
+  grid-template-columns: var(--art) minmax(0, 38vw) !important;
+  column-gap: clamp(48px, 7vw, 144px) !important;
+  padding: 64px clamp(24px, 9vw, 144px) !important;
+  box-sizing: border-box !important;
+  max-width: none !important;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+body.ytm-custom-layout #ytm-custom-wrapper[data-full-screen][data-panel="none"] {
+  grid-template-columns: var(--art) !important;
+}
+
+@media (max-width: 767px) {
+  body.ytm-custom-layout #ytm-custom-wrapper[data-full-screen] {
+    --art: min(84vw, calc(100dvh - 330px), 420px);
+    padding: 64px 24px 72px !important;
+  }
+  /* One column: lyrics on top, the compact meta/transport block below. The
+     previous rule lost to the desktop grid specificity, leaving the stage in
+     the 0-width second column (lyrics disappeared at phone widths). */
+  body.ytm-custom-layout #ytm-custom-wrapper[data-full-screen]:not([data-panel="none"]) {
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: minmax(0, 1fr) auto !important;
+    align-items: stretch !important;
+    justify-content: stretch !important;
+    justify-items: stretch !important;
+    column-gap: 0 !important;
+    row-gap: 16px !important;
+  }
+  body.ytm-custom-layout #ytm-custom-wrapper[data-full-screen]:not([data-panel="none"]) #ytm-custom-left-col {
+    order: 2;
+    width: 100% !important;
+    max-width: none !important;
+  }
+  body.ytm-custom-layout #ytm-custom-wrapper[data-full-screen]:not([data-panel="none"]) #ytm-lyrics-stage {
+    order: 1;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+  body.ytm-custom-layout #ytm-custom-wrapper[data-full-screen]:not([data-panel="none"]) #ytm-artwork-container {
+    display: none !important;
+  }
+  body.ytm-custom-layout #ytm-custom-wrapper[data-full-screen]:not([data-panel="none"]) .bc-meta-row {
+    margin-top: 0 !important;
+  }
+}
+
+/* Left column: Artwork + Meta + Scrubber + Transport */
+#ytm-custom-wrapper[data-full-screen] #ytm-custom-left-col {
+  width: var(--art) !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  flex: none !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  gap: 0 !important;
+}
+
+#ytm-custom-wrapper[data-full-screen] #ytm-artwork-container {
+  position: relative !important;
+  width: var(--art) !important;
+  height: auto !important;
+  aspect-ratio: 1 !important;
+  border-radius: 10px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+  cursor: pointer;
+  margin: 0 !important;
+  transform: none !important;
+  transition: transform 450ms cubic-bezier(0.34, 1.3, 0.64, 1) !important;
+}
+
+#ytm-custom-wrapper[data-full-screen]:not([data-paused]) #ytm-artwork-container {
+  transform: none !important;
+}
+
+#ytm-custom-wrapper[data-full-screen][data-paused] #ytm-artwork-container {
+  transform: scale(0.92) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #ytm-custom-wrapper[data-full-screen] #ytm-artwork-container {
+    transition: none !important;
+  }
+}
+
+#ytm-custom-wrapper[data-full-screen] #ytm-artwork-container .ytm-artwork-glow {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+  z-index: -1;
+  transform: translateY(8px) scale(0.96);
+  filter: blur(20px) saturate(2);
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+#ytm-custom-wrapper[data-full-screen] #ytm-artwork-container .ytm-artwork-main {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+  background: #ffffff12;
+  box-shadow: 0 4px 10px #0000001a;
+  display: block;
+}
+
+#ytm-custom-wrapper[data-full-screen] #ytm-meaning-summary-btn {
+  display: none !important;
+}
+
+#ytm-custom-wrapper[data-full-screen] .bc-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: clamp(20px, 3.2vh, 32px);
+  min-width: 0;
+}
+
+#ytm-custom-wrapper[data-full-screen] #ytm-custom-info-area {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
+  gap: 2px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  text-align: left !important;
+}
+
+/* The old song/video switcher belongs to the library layout, not BitChord's
+   full-screen meta row. It used to add 106px of empty height under the title. */
+#ytm-custom-wrapper[data-full-screen] #ytm-custom-info-area > ytmusic-av-toggle,
+#ytm-custom-wrapper[data-full-screen] #ytm-lyrics-source-debug.ytm-source-inline {
+  display: none !important;
+}
+
+#ytm-custom-wrapper[data-full-screen] #ytm-custom-title {
+  font: 600 17px / 22px var(--bc-font) !important;
+  color: var(--systemPrimary) !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  margin: 0 !important;
+}
+
+#ytm-custom-wrapper[data-full-screen] #ytm-custom-artist-line {
+  display: block !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  white-space: nowrap !important;
+  text-overflow: ellipsis !important;
+  font: 400 15px / 20px var(--bc-font) !important;
+  color: var(--systemSecondary) !important;
+  margin: 0 !important;
+}
+
+#ytm-custom-wrapper[data-full-screen] #ytm-custom-artist {
+  display: inline !important;
+  font: inherit !important;
+  color: inherit !important;
+  white-space: nowrap !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  margin: 0 !important;
+}
+
+#ytm-custom-wrapper[data-full-screen] #ytm-custom-album {
+  display: inline !important;
+  font: inherit !important;
+  color: inherit !important;
+  white-space: nowrap !important;
+}
+
+.bc-meta-actions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.bc-action-circle {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  border: 0;
+  background: var(--systemQuinary);
+  color: var(--systemPrimary);
+  cursor: pointer;
+  transition: background-color 100ms ease-in;
+}
+
+.bc-action-circle:hover {
+  background: var(--systemQuaternary);
+}
+
+.bc-popover-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
+  min-width: 170px;
+  padding: 6px;
+  border-radius: 12px;
+  background: rgba(38, 38, 42, 0.96);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  border: 0.5px solid rgba(255, 255, 255, 0.14);
+}
+
+.bc-popover-menu[hidden] {
+  display: none !important;
+}
+
+.bc-popover-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--systemPrimary);
+  font: 400 13px / 18px var(--bc-font);
+  text-align: left;
+  cursor: pointer;
+}
+
+.bc-popover-item:hover {
+  background: var(--systemQuinary);
+}
+
+/* Keyboard focus (BitChord chrome) */
+.bc-action-circle:focus-visible,
+.bc-corner:focus-visible,
+.bc-chrome-btn:focus-visible,
+.bc-transport-btn:focus-visible,
+.bc-provider-btn:focus-visible,
+.bc-picker-icon-btn:focus-visible {
+  outline: 2px solid var(--keyColor, #fa586a);
+  outline-offset: 2px;
+}
+
+.bc-popover-item:focus-visible {
+  background: var(--systemQuaternary);
+  outline: 2px solid var(--keyColor, #fa586a);
+  outline-offset: -2px;
+}
+
+/* Scrubber */
+.bc-scrubber {
+  margin-top: 14px;
+}
+
+.bc-scrubber-hit {
+  display: flex;
+  height: 24px;
+  cursor: pointer;
+  touch-action: none;
+  align-items: center;
+}
+
+.bc-scrubber-hit:focus-visible {
+  outline: 2px solid var(--keyColor, #fa586a);
+  outline-offset: 4px;
+  border-radius: 9999px;
+}
+
+.bc-scrubber-track {
+  position: relative;
+  height: 4px;
+  flex: 1;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--systemQuaternary);
+  transition: height 120ms ease-in;
+}
+
+.bc-scrubber-hit:hover .bc-scrubber-track,
+.bc-scrubber-hit:focus-visible .bc-scrubber-track,
+.bc-scrubber[data-dragging] .bc-scrubber-track {
+  height: 8px;
+}
+
+.bc-scrubber-fill {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-origin: left;
+  transform: scaleX(var(--progress, 0));
+  background: var(--systemSecondary);
+  transition: background-color 120ms ease-in;
+}
+
+.bc-scrubber-hit:hover .bc-scrubber-fill,
+.bc-scrubber[data-dragging] .bc-scrubber-fill {
+  background: var(--systemPrimary);
+}
+
+.bc-scrubber-times {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 2px;
+  font: 500 11px / 14px var(--bc-font);
+  font-variant-numeric: tabular-nums;
+  color: var(--systemTertiary);
+}
+
+/* Transport */
+.bc-transport {
+  margin: clamp(8px, 1.6vh, 16px) auto 0;
+  display: flex;
+  height: 52px;
+  width: min(100%, 315px);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.bc-transport-btn {
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--systemPrimary);
+  cursor: pointer;
+  transition: background-color 100ms ease-in, transform 100ms ease-in;
+}
+
+.bc-transport-btn:hover {
+  background: var(--systemQuinary);
+}
+
+.bc-transport-btn:active {
+  transform: scale(0.9);
+}
+
+.bc-transport-toggle {
+  width: 36px;
+  height: 36px;
+  color: var(--systemTertiary);
+}
+
+.bc-transport-toggle[aria-pressed="true"] {
+  color: var(--systemPrimary);
+}
+
+.bc-transport-skip {
+  width: 48px;
+  height: 48px;
+}
+
+.bc-transport-play {
+  width: 56px;
+  height: 56px;
+}
+
+/* Right column: LyricsPanel */
+#ytm-custom-wrapper[data-full-screen] #ytm-lyrics-stage {
+  --bitchord-lyric-size: 26px;
+  position: relative !important;
+  display: flex !important;
+  flex-direction: column !important;
+  min-height: 0 !important;
+  height: 100% !important;
+  align-self: stretch !important;
+  overflow: hidden !important;
+  width: auto !important;
+  max-width: none !important;
+  flex: none !important;
+  transform: none !important;
+}
+
+#ytm-custom-wrapper[data-full-screen] #ytm-lyrics-stage[hidden] {
+  display: none !important;
+}
+
+@media (min-width: 980px) {
+  #ytm-custom-wrapper[data-full-screen] #ytm-lyrics-stage {
+    --bitchord-lyric-size: 30px;
+  }
+}
+
+@media (min-width: 1320px) {
+  #ytm-custom-wrapper[data-full-screen] #ytm-lyrics-stage {
+    --bitchord-lyric-size: 36px;
+  }
+}
+
+@media (min-width: 1680px) {
+  #ytm-custom-wrapper[data-full-screen] #ytm-lyrics-stage {
+    --bitchord-lyric-size: 42px;
+  }
+}
+
+/* The am-lyrics host is pinned over the stage from <body>, so the stage's
+   custom properties cannot reach its shadow tree. Mirror BitChord's full-size
+   lyric scale on the host itself. */
+am-lyrics.bc-am-lyrics {
+  --bitchord-lyric-size: 26px;
+}
+
+@media (min-width: 980px) {
+  am-lyrics.bc-am-lyrics {
+    --bitchord-lyric-size: 30px;
+  }
+}
+
+@media (min-width: 1320px) {
+  am-lyrics.bc-am-lyrics {
+    --bitchord-lyric-size: 36px;
+  }
+}
+
+@media (min-width: 1680px) {
+  am-lyrics.bc-am-lyrics {
+    --bitchord-lyric-size: 42px;
+  }
+}
+
+.bc-provider-picker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 4px;
+  opacity: 0;
+  transition: opacity 200ms ease;
+  z-index: 2;
+}
+
+#ytm-lyrics-stage:hover .bc-provider-picker,
+.bc-provider-picker:focus-within {
+  opacity: 1;
+}
+
+.bc-provider-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--systemSecondary);
+  font: 600 12px / 15px var(--bc-font);
+  cursor: pointer;
+}
+
+.bc-provider-btn:hover {
+  background: var(--systemQuinary);
+}
+
+.bc-provider-chevron {
+  display: inline-flex;
+}
+
+.bc-provider-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bc-picker-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--systemSecondary);
+  cursor: pointer;
+}
+
+.bc-picker-icon-btn:hover {
+  background: var(--systemQuinary);
+}
+
+#ytm-custom-wrapper[data-full-screen] #my-lyrics-container {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  height: auto !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  overflow: hidden !important;
+  mask-image: linear-gradient(180deg, transparent, #000 var(--lyrics-top-fade, 0px), #000 50%, transparent) !important;
+  -webkit-mask-image: linear-gradient(180deg, transparent, #000 var(--lyrics-top-fade, 0px), #000 50%, transparent) !important;
+}
+
+.bc-am-lyrics {
+  display: block;
+  flex: 1 1 0%;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  --am-lyrics-highlight-color: #fff;
+}
+
+.bc-lyrics-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 24px;
+  text-align: center;
+  font: 400 15px / 20px var(--bc-font);
+  color: var(--systemSecondary);
+}
+
+.bc-lyrics-empty-title {
+  margin: 0;
+  font: 700 22px / 26px var(--bc-font);
+  color: var(--systemPrimary);
+}
+
+.bc-lyrics-empty p {
+  margin: 0;
+}
+
+.bc-spinner {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid var(--systemQuaternary);
+  border-top-color: var(--systemPrimary);
+  animation: bc-spin 0.8s linear infinite;
+}
+
+@keyframes bc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bc-spinner {
+    animation: none;
+  }
+  .bc-transport-btn:active {
+    transform: none;
+  }
+  .bc-scrubber-track,
+  .bc-scrubber-fill,
+  .bc-provider-picker,
+  .bc-transport-btn {
+    transition: none;
+  }
+}
+
+/* Up Next column */
+.bc-upnext-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  align-self: stretch;
+  mask-image: linear-gradient(180deg, #000 calc(100% - 80px), transparent);
+  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 80px), transparent);
+}
+
+.bc-upnext-panel[hidden] {
+  display: none !important;
+}
+
+.bc-upnext-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px 10px;
+}
+
+.bc-upnext-title {
+  margin: 0;
+  font: 700 17px / 22px var(--bc-font);
+  color: var(--systemPrimary);
+}
+
+.bc-upnext-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 64px;
+}
+
+.bc-upnext-list .queue-item {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  height: 55px;
+  padding: 0 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.bc-upnext-list .queue-item:hover {
+  background: var(--systemQuinary);
+}
+
+.bc-upnext-list .queue-item.current {
+  background: var(--systemQuinary);
+}
+
+.bc-upnext-list .queue-item:focus-visible {
+  background: var(--systemQuaternary);
+  outline: 2px solid var(--keyColor, #fa586a);
+  outline-offset: -2px;
+}
+
+.bc-upnext-list .queue-img {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--systemQuinary);
+}
+
+.bc-upnext-list .queue-img img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.bc-upnext-list .queue-title {
+  font: 400 13px / 16px var(--bc-font);
+  color: var(--systemPrimary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bc-upnext-list .queue-artist {
+  font: 400 13px / 16px var(--bc-font);
+  color: var(--systemSecondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Corner chrome buttons */
+.bc-corner,
+.bc-chrome-btn {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--systemSecondary);
+  cursor: pointer;
+  transition: background-color 100ms ease-in, color 100ms ease-in, opacity 300ms ease;
+}
+
+.bc-corner:hover,
+.bc-chrome-btn:hover {
+  background: var(--systemQuinary);
+  color: var(--systemPrimary);
+}
+
+.bc-corner[aria-pressed="true"],
+.bc-chrome-btn[aria-pressed="true"] {
+  color: var(--systemPrimary);
+}
+
+.bc-corner {
+  position: absolute;
+  z-index: 10;
+}
+
+.bc-corner-tl {
+  top: 16px;
+  left: 20px;
+}
+
+.bc-corner-tr {
+  top: 16px;
+  right: 20px;
+}
+
+.bc-corner-bl {
+  bottom: 20px;
+  left: 20px;
+}
+
+.bc-corner-br {
+  position: absolute;
+  right: 20px;
+  bottom: 20px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  --volume-gap: 36px;
+}
+
+.bc-fade-for-volume {
+  transition: opacity 150ms ease;
+}
+
+.bc-corner-br[data-volume-open] .bc-fade-for-volume {
+  pointer-events: none;
+  opacity: 0;
+}
+
+.bc-volume-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.bc-volume-slider {
+  position: absolute;
+  top: 50%;
+  right: var(--volume-gap, 36px);
+  margin: -8px 0 0 0;
+  display: block;
+  width: 96px;
+  height: 16px;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  pointer-events: none;
+  transform: translateX(8px);
+  opacity: 0;
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.bc-volume-slider[data-open] {
+  pointer-events: auto;
+  transform: none;
+  opacity: 1;
+}
+
+.bc-volume-slider:focus-visible {
+  outline: 2px solid var(--keyColor, #fa586a);
+  outline-offset: 4px;
+  border-radius: 9999px;
+}
+
+.bc-volume-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--systemPrimary) var(--fill, 100%), var(--systemQuaternary) var(--fill, 100%));
+}
+
+.bc-volume-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  margin-top: -4px;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #ffffff;
+  box-shadow: 0 0 2px #0006;
 }

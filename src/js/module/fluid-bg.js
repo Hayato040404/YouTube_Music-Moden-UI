@@ -1,225 +1,392 @@
-// Apple Music 風の背景(WebGL)。設定「Apple Music風の動的背景を使用する」の中身。
-//
-// Apple Music の歌詞画面の背景は、ジャケットの色が大きなかたまりのまま、ゆっくり
-// 回りながら混ざり合う。ここでは、ぼかしたジャケット(64×64)を大きく拡大し、
-// 時間で動くゆがみを掛けて流す(FRAG)。
-//
-// 軽くするための作り:
-//  - 画面の 1/RES_DIV の大きさで描き、CSS で引き伸ばす。中身はなだらかな色の
-//    かたまりだけなので、引き伸ばしがそのままぼかしになる(CSS の blur を使わない)。
-//  - 描くのは 1 秒に FPS 回まで。Immersion を閉じている時・タブが裏の時・
-//    一時停止中・動画モード・軽量モードの時は描かない(rAF も回さない)。
-//  - 明るさ(背景の明るさ × ジャケットごとの減光)は描く時に掛ける。親の CSS
-//    filter で掛けると、毎フレーム画面全体にもう 1 回効果を掛け直すことになる。
-//    値は <html> の style に直接書かれた CSS 変数から読む(getComputedStyle と
-//    違ってスタイルの計算を起こさない)。
-//  - 以前の背景は画面の 2 倍角(200vmax)の 2 枚を回していて、合成用の面だけで
-//    数百 MB 使っていた(実測でレンダラーのメモリが拡張なしより 200〜300MB 多い)。
-//    これは 1/RES_DIV の canvas 1 枚。
-//
-// 以前の背景(ぼかした画像を CSS で 2 枚回す)は、WebGL が使えない時と
-// 軽量モードの時の受け皿として残す(style.css)。
+/**
+ * Full-screen player background: BitChord/web's MeshBackdrop + meshPalette
+ * (app/src/shell/MeshBackdrop.tsx & app/src/lib/meshPalette.ts).
+ *
+ * Averages the artwork into a 4x4 grid of shaped colours (rotating the grid
+ * a quarter turn so it reads as ambient light rather than a blurred mirror),
+ * then draws drifting Gaussian blobs in linear light with per-frame dithering
+ * at 30 fps (or a 64x40 2D canvas fallback).
+ */
 const FluidBg = (() => {
-  const RES_DIV = 6;
-  // 上に乗っているぼかし(ナビバー等の backdrop-filter)は、背景が変わるたびに
-  // 計算し直しになる。以前の CSS の背景も 1 秒 10 回の階段にしていた
-  // (lyrics-ui.js の quantizeBackgroundAnimations)。動きはゆっくりなので
-  // この回数で足りる。
-  const FPS = 12;
-  const FADE_MS = 1600;   // 曲が変わった時、前のジャケットの色から移り変わる長さ
+  const GRID = 4;
+  const FRAME_MS = 1000 / 30;
+  const FADE_MS = 1200;
   const TEX = 64;
+  const SMALL_WIDTH = 64;
+  const SMALL_HEIGHT = 40;
+  const CELL_COUNT = GRID * GRID;
+  const FALLBACK = Array.from({ length: CELL_COUNT }, () => [52, 52, 56]);
 
-  let canvas = null;
-  let gl = null;
-  let prog = null;
-  let uni = {};
-  let texA = null;   // 今の色
-  let texB = null;   // 移り変わる前の色
-  let fadeStart = 0;
-  let hasArtwork = false;
-  let rafId = 0;
-  // 次の 1 枚までの待ち。rAF を毎フレーム頼むと、描かないフレームでもページ全体の
-  // フレームの組み立て(1 秒 60 回)を起こしてしまう。描く少し前まではタイマーで待つ
-  let waitTimer = 0;
-  let lastDraw = 0;
-  let wanted = false;   // 動かす
-  let shown = false;    // 出す
-  let failed = false;
-  let brightness = 0.65;
-  // 動いている間だけ進む時計(秒)。一時停止の前後で動きが飛ばないように
-  let clock = 0;
-  let lastTick = 0;
+  const BLOBS = Array.from({ length: CELL_COUNT }, (_, i) => {
+    const row = Math.floor(i / GRID);
+    const col = i % GRID;
+    const spread = (n) => -0.1 + ((n + 0.5) / GRID) * 1.2;
+    const seed = (n) => ((Math.sin(i * 12.9898 + n * 78.233) * 43758.5453) % 1 + 1) % 1;
+    return {
+      x: spread(GRID - 1 - row),
+      y: spread(col),
+      phase: [seed(1), seed(2), seed(3)].map((v) => v * Math.PI * 2),
+      speed: [0.07 + seed(4) * 0.06, 0.06 + seed(5) * 0.06, 0.05 + seed(6) * 0.04],
+    };
+  });
+  const blobScratch = new Float32Array(CELL_COUNT * 3);
 
-  const VERT = `
-attribute vec2 aPos;
-varying vec2 vUv;
-void main() {
-  vUv = aPos * 0.5 + 0.5;
-  gl_Position = vec4(aPos, 0.0, 1.0);
-}`;
-
-  // ジャケットを大きく拡大し、座標を 2 段にゆがませてから読む。ゆがみは時間で
-  // ゆっくり動くので、ジャケットの色がかたまりのまま流れて混ざって見える。
-  // 何枚も重ねて平均すると色が中間の茶色に寄って濁る(試作で確かめた)ので、
-  // 読むのは主に 1 か所。少しずれた所をもう 1 か所だけ薄く混ぜて奥行きを出す。
-  const FRAG = `
-precision mediump float;
-varying vec2 vUv;
-uniform sampler2D uNow;
-uniform sampler2D uPrev;
-uniform float uMix;
-uniform float uTime;
-uniform float uAspect;
-uniform float uBright;
-
-vec2 rot(vec2 p, float a) {
-  float c = cos(a), s = sin(a);
-  return vec2(c * p.x - s * p.y, s * p.x + c * p.y);
-}
-
-vec3 flow(sampler2D tex, vec2 p, float t) {
-  vec2 q = rot(p, t * 0.025);
-  q += 0.20 * vec2(sin(q.y * 2.1 + t * 0.21), cos(q.x * 1.8 - t * 0.17));
-  q += 0.09 * vec2(sin(q.y * 4.3 - t * 0.29 + 1.3), cos(q.x * 3.9 + t * 0.23 + 0.7));
-  vec3 a = texture2D(tex, q * 0.62 + 0.5).rgb;
-  vec2 r = rot(p, -t * 0.035 + 2.0);
-  r += 0.15 * vec2(cos(r.y * 2.7 - t * 0.19), sin(r.x * 2.3 + t * 0.15));
-  vec3 b = texture2D(tex, r * 0.48 + 0.5).rgb;
-  return mix(a, b, 0.3);
-}
-
-void main() {
-  vec2 p = vUv - 0.5;
-  p.x *= uAspect;
-  float t = uTime;
-  vec3 c = flow(uNow, p, t);
-  if (uMix < 1.0) c = mix(flow(uPrev, p, t), c, uMix);
-  // ぼかした色は彩度が落ちるので戻す
-  float l = dot(c, vec3(0.299, 0.587, 0.114));
-  c = mix(vec3(l), c, 1.6);
-  gl_FragColor = vec4(clamp(c, 0.0, 1.0) * uBright, 1.0);
-}`;
-
-  const compile = (type, src) => {
-    const s = gl.createShader(type);
-    gl.shaderSource(s, src);
-    gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'shader');
-    return s;
+  // Fill the packed vec3[16] blob uniforms without allocating temporary arrays.
+  const fillBlobs = (seconds, out) => {
+    for (let i = 0; i < CELL_COUNT; i++) {
+      const blob = BLOBS[i];
+      const o = i * 3;
+      out[o] = blob.x + 0.16 * Math.sin(seconds * blob.speed[0] + blob.phase[0]);
+      out[o + 1] = blob.y + 0.2 * Math.cos(seconds * blob.speed[1] + blob.phase[1]);
+      out[o + 2] = 0.62 * (0.85 + 0.2 * Math.sin(seconds * blob.speed[2] + blob.phase[2]));
+    }
+    return out;
   };
 
-  const makeTexture = () => {
-    const tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    // 回した時に外へ出た所は、鏡映しで続ける(端の色が筋にならない)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.MIRRORED_REPEAT);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.MIRRORED_REPEAT);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([18, 18, 22, 255]));
-    return tex;
+  const shape = ([r, g, b]) => {
+    const gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const saturated = [r, g, b].map((v) => gray + (v - gray) * 1.3);
+    const luminance = gray / 255;
+    const k = luminance > 0.38 ? 0.38 / luminance : 1;
+    return saturated.map((v) => Math.round(Math.min(255, Math.max(0, v * k))));
+  };
+
+  const mix = (from, to, k) =>
+    to.map((c, i) => c.map((v, j) => from[i][j] + (v - from[i][j]) * k));
+
+  const VERTEX = `attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }`;
+  const FRAGMENT = `
+precision highp float;
+uniform vec2 uRes;
+uniform vec3 uBase;
+uniform vec3 uCol[${CELL_COUNT}];
+uniform vec3 uBlob[${CELL_COUNT}];
+uniform float uFrame;
+
+float hash(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * 0.1031 + uFrame * 0.0137);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+
+void main() {
+  vec2 px = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+  float side = max(uRes.x, uRes.y);
+  vec3 sum = uBase * 0.35;
+  float weight = 0.35;
+  for (int i = 0; i < ${CELL_COUNT}; i++) {
+    float d = distance(px, uBlob[i].xy * uRes) / (uBlob[i].z * side);
+    float w = exp(-4.0 * d * d);
+    sum += uCol[i] * w;
+    weight += w;
+  }
+  vec3 color = pow(sum / weight, vec3(1.0 / 2.2));
+  color += (hash(gl_FragCoord.xy) + hash(gl_FragCoord.yx + 17.0) - 1.0) / 255.0;
+  gl_FragColor = vec4(color, 1.0);
+}`;
+
+  let canvas = null;
+  let activeHost = null;
+  let renderer = null;
+  let fallback = false;
+  let fromCells = FALLBACK;
+  let toCells = FALLBACK;
+  let fadeStart = -Infinity;
+  let seconds = 0;
+  let hasArtwork = false;
+
+  let rafId = 0;
+  let waitTimer = 0;
+  let lastNow = 0;
+  let drawnAt = -Infinity;
+  let wanted = false;
+  let shown = false;
+  let failed = false;
+
+  let motionQuery = null;
+  let motionReduced = false;
+
+  const sampleCanvas = document.createElement('canvas');
+  sampleCanvas.width = sampleCanvas.height = GRID * 3;
+  const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+
+  const extractPalette = (source) => {
+    if (!sampleCtx) return null;
+    const side = GRID * 3;
+    try {
+      sampleCtx.clearRect(0, 0, side, side);
+      sampleCtx.drawImage(source, 0, 0, side, side);
+      const { data } = sampleCtx.getImageData(0, 0, side, side);
+      const cells = [];
+      for (let row = 0; row < GRID; row++) {
+        for (let col = 0; col < GRID; col++) {
+          const sum = [0, 0, 0];
+          for (let y = row * 3; y < row * 3 + 3; y++) {
+            for (let x = col * 3; x < col * 3 + 3; x++) {
+              const idx = (y * side + x) * 4;
+              sum[0] += data[idx];
+              sum[1] += data[idx + 1];
+              sum[2] += data[idx + 2];
+            }
+          }
+          cells.push(shape(sum.map((v) => v / 9)));
+        }
+      }
+      return cells;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  const createWebGLRenderer = (el) => {
+    const gl = el.getContext('webgl', {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      powerPreference: 'low-power',
+    });
+    if (!gl) return null;
+    const compile = (type, src) => {
+      const s = gl.createShader(type);
+      if (!s) return null;
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      return gl.getShaderParameter(s, gl.COMPILE_STATUS) ? s : null;
+    };
+    const vertex = compile(gl.VERTEX_SHADER, VERTEX);
+    const fragment = compile(gl.FRAGMENT_SHADER, FRAGMENT);
+    if (!vertex || !fragment) return null;
+    const program = gl.createProgram();
+    if (!program) return null;
+    gl.attachShader(program, vertex);
+    gl.attachShader(program, fragment);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null;
+    gl.useProgram(program);
+
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const pos = gl.getAttribLocation(program, 'p');
+    gl.enableVertexAttribArray(pos);
+    gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
+
+    const at = (name) => gl.getUniformLocation(program, name);
+    const [uRes, uBase, uCol, uBlob, uFrame] = ['uRes', 'uBase', 'uCol', 'uBlob', 'uFrame'].map(at);
+    const baseLinear = new Float32Array(3);
+    const colLinear = new Float32Array(CELL_COUNT * 3);
+    let lastCellsRef = null;
+    let sizeValid = false;
+    let width = 0;
+    let height = 0;
+    let frame = 0;
+
+    const syncSize = () => {
+      sizeValid = true;
+      const scale = Math.min(window.devicePixelRatio || 1, 1);
+      width = Math.max(1, Math.round((el.clientWidth || window.innerWidth) * scale));
+      height = Math.max(1, Math.round((el.clientHeight || window.innerHeight) * scale));
+      if (el.width !== width || el.height !== height) {
+        el.width = width;
+        el.height = height;
+      }
+      gl.viewport(0, 0, width, height);
+      gl.uniform2f(uRes, width, height);
+    };
+
+    return {
+      draw(cells, sec) {
+        if (!sizeValid) syncSize();
+        if (cells !== lastCellsRef) {
+          lastCellsRef = cells;
+          let sumR = 0;
+          let sumG = 0;
+          let sumB = 0;
+          for (let i = 0; i < CELL_COUNT; i++) {
+            const c = cells[i];
+            sumR += c[0];
+            sumG += c[1];
+            sumB += c[2];
+            const o = i * 3;
+            colLinear[o] = Math.pow(c[0] / 255, 2.2);
+            colLinear[o + 1] = Math.pow(c[1] / 255, 2.2);
+            colLinear[o + 2] = Math.pow(c[2] / 255, 2.2);
+          }
+          baseLinear[0] = Math.pow((sumR / CELL_COUNT) / 255, 2.2);
+          baseLinear[1] = Math.pow((sumG / CELL_COUNT) / 255, 2.2);
+          baseLinear[2] = Math.pow((sumB / CELL_COUNT) / 255, 2.2);
+          gl.uniform3fv(uBase, baseLinear);
+          gl.uniform3fv(uCol, colLinear);
+        }
+        fillBlobs(sec, blobScratch);
+        gl.uniform3fv(uBlob, blobScratch);
+        gl.uniform1f(uFrame, (frame = (frame + 1) % 1024));
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      },
+      invalidateSize() {
+        sizeValid = false;
+      },
+      dispose() {
+        gl.deleteBuffer(buffer);
+        gl.deleteProgram(program);
+        gl.deleteShader(vertex);
+        gl.deleteShader(fragment);
+      },
+    };
+  };
+
+  const createCanvasRenderer = (el) => {
+    const context = el.getContext('2d', { alpha: false });
+    if (!context) return null;
+    el.width = SMALL_WIDTH;
+    el.height = SMALL_HEIGHT;
+    const css = ([r, g, b], a) => `rgb(${r | 0} ${g | 0} ${b | 0} / ${a})`;
+    let lastCellsRef = null;
+    let bgFill = '';
+    const startFills = new Array(CELL_COUNT).fill('');
+    const midFills = new Array(CELL_COUNT).fill('');
+    const endFills = new Array(CELL_COUNT).fill('');
+    return {
+      draw(cells, sec) {
+        if (cells !== lastCellsRef) {
+          lastCellsRef = cells;
+          let sumR = 0;
+          let sumG = 0;
+          let sumB = 0;
+          for (let i = 0; i < CELL_COUNT; i++) {
+            const color = cells[i];
+            sumR += color[0];
+            sumG += color[1];
+            sumB += color[2];
+            startFills[i] = css(color, 0.9);
+            midFills[i] = css(color, 0.35);
+            endFills[i] = css(color, 0);
+          }
+          bgFill = css([sumR / CELL_COUNT, sumG / CELL_COUNT, sumB / CELL_COUNT], 1);
+        }
+        context.fillStyle = bgFill;
+        context.fillRect(0, 0, SMALL_WIDTH, SMALL_HEIGHT);
+        const side = Math.max(SMALL_WIDTH, SMALL_HEIGHT);
+        fillBlobs(sec, blobScratch);
+        for (let i = 0; i < CELL_COUNT; i++) {
+          const o = i * 3;
+          const x = blobScratch[o] * SMALL_WIDTH;
+          const y = blobScratch[o + 1] * SMALL_HEIGHT;
+          const gradient = context.createRadialGradient(x, y, 0, x, y, blobScratch[o + 2] * side);
+          gradient.addColorStop(0, startFills[i]);
+          gradient.addColorStop(0.55, midFills[i]);
+          gradient.addColorStop(1, endFills[i]);
+          context.fillStyle = gradient;
+          context.fillRect(0, 0, SMALL_WIDTH, SMALL_HEIGHT);
+        }
+      },
+      invalidateSize() {},
+      dispose() {},
+    };
   };
 
   const init = (host) => {
-    if (gl || failed) return !!gl;
+    if (host) activeHost = host;
+    if (renderer) {
+      if (canvas && canvas.parentElement !== host) host.prepend(canvas);
+      return true;
+    }
+    if (failed) return false;
     try {
       canvas = document.createElement('canvas');
       canvas.id = 'ytm-fluid-bg';
       canvas.setAttribute('aria-hidden', 'true');
-      gl = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false, powerPreference: 'low-power' });
-      if (!gl) throw new Error('no webgl');
-      prog = gl.createProgram();
-      gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
-      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
-      gl.linkProgram(prog);
-      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) || 'link');
-      gl.useProgram(prog);
-      const buf = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-      const loc = gl.getAttribLocation(prog, 'aPos');
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-      ['uNow', 'uPrev', 'uMix', 'uTime', 'uAspect', 'uBright'].forEach((n) => { uni[n] = gl.getUniformLocation(prog, n); });
-      texA = makeTexture();
-      texB = makeTexture();
-      gl.uniform1i(uni.uNow, 0);
-      gl.uniform1i(uni.uPrev, 1);
-      canvas.addEventListener('webglcontextlost', (e) => {
-        // GPU の都合で失われた。以前の背景に戻す(取り戻しは試みない)
-        e.preventDefault();
+      renderer = fallback ? createCanvasRenderer(canvas) : createWebGLRenderer(canvas);
+      if (!renderer && !fallback) {
+        fallback = true;
+        canvas.classList.add('ytm-mesh-fallback');
+        renderer = createCanvasRenderer(canvas);
+      }
+      if (!renderer) {
         failed = true;
-        stop();
-        document.body.classList.remove('ytm-fluid-bg');
+        canvas = null;
+        return false;
+      }
+      canvas.addEventListener('webglcontextlost', (e) => {
+        e.preventDefault();
+        renderer?.dispose();
+        renderer = null;
+        fallback = true;
+        canvas.remove();
+        canvas = null;
+        if (shown && activeHost) init(activeHost);
       });
       host.prepend(canvas);
       return true;
     } catch (e) {
-      console.warn('[YTM] WebGL の背景を作れなかったので、以前の背景を使います', e);
       failed = true;
-      gl = null;
+      renderer = null;
       canvas?.remove();
       canvas = null;
       return false;
     }
   };
 
-  const resize = () => {
-    const w = Math.max(16, Math.ceil(window.innerWidth / RES_DIV));
-    const h = Math.max(16, Math.ceil(window.innerHeight / RES_DIV));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-      gl.viewport(0, 0, w, h);
-    }
-  };
-
-  const readBrightness = () => {
-    const st = document.documentElement.style;
-    const b = parseFloat(st.getPropertyValue('--ytm-bg-brightness'));
-    const d = parseFloat(st.getPropertyValue('--ytm-bg-art-dim'));
-    brightness = (Number.isFinite(b) ? b : 0.65) * (Number.isFinite(d) ? d : 1);
-  };
-
-  const draw = (now) => {
-    rafId = 0;
-    if (!wanted || !gl) return;
-    const early = 1000 / FPS - 2 - (now - lastDraw);
-    if (early > 0) {
-      // まだ早い(タイマーが少し早く来た時)。次のフレームでもう一度見る
-      rafId = requestAnimationFrame(draw);
-      return;
-    }
-    lastDraw = now;
-    // タブが裏に回っていた等で間が空いても、一度に大きく進めない
-    if (lastTick) clock += Math.min(now - lastTick, 200) / 1000;
-    lastTick = now;
-    drawOnce(now);
-    // 次の 1 枚の 1 フレーム前までタイマーで待ってから rAF を頼む
-    waitTimer = setTimeout(() => {
-      waitTimer = 0;
-      if (wanted && !rafId) rafId = requestAnimationFrame(draw);
-    }, Math.max(0, 1000 / FPS - 20));
+  const currentCells = (now) => {
+    const fade = Math.min(1, (now - fadeStart) / FADE_MS);
+    return fade < 1 ? mix(fromCells, toCells, fade) : toCells;
   };
 
   const drawOnce = (now) => {
-    if (!gl) return;
-    resize();
-    readBrightness();
-    const mix = Math.min(1, (now - fadeStart) / FADE_MS);
-    gl.uniform1f(uni.uMix, mix);
-    gl.uniform1f(uni.uTime, clock);
-    gl.uniform1f(uni.uAspect, canvas.width / canvas.height);
-    gl.uniform1f(uni.uBright, brightness);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, texA);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, texB);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (!renderer) return;
+    renderer.draw(currentCells(now), seconds);
+    drawnAt = now;
+  };
+
+  const ensureMotionQuery = () => {
+    if (motionQuery || typeof matchMedia !== 'function') return;
+    motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+    motionReduced = !!motionQuery.matches;
+    const update = (event) => {
+      motionReduced = !!(event ? event.matches : motionQuery.matches);
+    };
+    if (typeof motionQuery.addEventListener === 'function') {
+      motionQuery.addEventListener('change', update);
+    } else if (typeof motionQuery.addListener === 'function') {
+      motionQuery.addListener(update);
+    }
+  };
+
+  const reducedMotion = () => {
+    ensureMotionQuery();
+    return motionReduced;
+  };
+
+  const tick = (now) => {
+    rafId = 0;
+    if (!renderer || !shown) return;
+    const animate = wanted && !reducedMotion();
+    if (animate) {
+      seconds += Math.min(0.1, Math.max(0, (now - (lastNow || now)) / 1000));
+    }
+    lastNow = now;
+    const fading = now - fadeStart < FADE_MS;
+    if (now - drawnAt >= FRAME_MS - 1 || drawnAt === -Infinity) {
+      drawOnce(now);
+    }
+    if (animate || fading) {
+      const wait = Math.max(0, FRAME_MS - (performance.now() - drawnAt) - 4);
+      if (wait > 2) {
+        waitTimer = setTimeout(() => {
+          waitTimer = 0;
+          if ((wanted || performance.now() - fadeStart < FADE_MS) && !rafId) {
+            rafId = requestAnimationFrame(tick);
+          }
+        }, wait);
+      } else {
+        rafId = requestAnimationFrame(tick);
+      }
+    }
   };
 
   const start = () => {
-    if (!rafId && !waitTimer) rafId = requestAnimationFrame(draw);
+    lastNow = performance.now();
+    if (!rafId && !waitTimer) rafId = requestAnimationFrame(tick);
   };
 
   const stop = () => {
@@ -227,48 +394,42 @@ void main() {
     rafId = 0;
     clearTimeout(waitTimer);
     waitTimer = 0;
-    lastTick = 0;
+    lastNow = 0;
   };
 
-  // 止まっている間(一時停止中)に描き直す。大きさが変わると canvas は消えるので、
-  // その時と、明るさを変えた時に 1 枚だけ描く。
   const redraw = () => {
-    if (!gl || !shown || wanted) return;
+    if (!renderer || !shown) return;
+    renderer.invalidateSize?.();
     requestAnimationFrame((now) => drawOnce(now));
   };
   window.addEventListener('resize', redraw);
 
   return {
-    // show: 背景を出すか(Apple Music 風が入・軽量モードでない・Immersion を開いて
-    //       いる・動画モードでない)。animate: 動かすか(show で、タブが表・再生中)。
-    // 一時停止中は最後の 1 枚を出したまま止める(以前の背景に切り替えない)。
-    // WebGL が使えなければ false を返し、以前の背景のまま。
     update: ({ show, animate, host }) => {
       const ok = !!show && !failed && !!host && init(host);
+      shown = ok;
       wanted = ok && !!animate;
       document.body.classList.toggle('ytm-fluid-bg', ok && hasArtwork);
-      if (wanted) start();
-      else stop();
-      shown = ok;
+      renderer?.invalidateSize?.();
+      if (ok && (wanted || performance.now() - fadeStart < FADE_MS || drawnAt === -Infinity)) {
+        start();
+      } else if (!ok) {
+        stop();
+      }
       return ok;
     },
-    // ぼかしたジャケット(読み出せる canvas)を渡す。前の色から FADE_MS で移る
     setArtwork: (source) => {
-      if (!gl || !source) return;
-      const tmp = texB; texB = texA; texA = tmp;
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, texA);
-      try {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-      } catch (e) {
-        return;   // 読み出せない画像(CORS)。前の色のまま
-      }
-      // 初めての 1 枚は、何も無い所からではなく、いきなり出す
-      fadeStart = hasArtwork ? performance.now() : -FADE_MS;
+      if (!source) return;
+      const cells = extractPalette(source);
+      if (!cells) return;
+      const now = performance.now();
+      fromCells = fadeStart === -Infinity ? cells : mix(fromCells, toCells, Math.min(1, (now - fadeStart) / FADE_MS));
+      toCells = cells;
+      fadeStart = hasArtwork ? now : -FADE_MS;
       hasArtwork = true;
       document.body.classList.toggle('ytm-fluid-bg', shown);
-      // 止まっている間(一時停止中)に曲が変わった時も、新しい色を 1 枚描いておく
-      if (!wanted && shown) requestAnimationFrame((now) => drawOnce(now));
+      renderer?.invalidateSize?.();
+      if (shown) start();
     },
     isRunning: () => !!(rafId || waitTimer),
     redraw,

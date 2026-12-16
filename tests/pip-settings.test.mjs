@@ -112,7 +112,7 @@ test('ジャケットが差し替わった時に、PiP の画像と背景も差�
   assert.equal(env.els['pip-img'].src, 'https://lh3.googleusercontent.com/new=w544')
   assert.equal(env.els['pip-bg-layer'].style.backgroundImage, 'url("https://lh3.googleusercontent.com/new=w544")')
   // 通常画面の差し替えと同じ所から呼んでいる
-  assert.match(uiSource, /ui\.artwork\.replaceChildren\(img\);[\s\S]{0,300}PipManager\.updateArtwork\(img\.src\);/)
+  assert.match(uiSource, /ui\.artwork\.replaceChildren\([^)]*img\);[\s\S]{0,300}PipManager\.updateArtwork\(img\.src\);/)
 })
 
 test('自動で開く: オンで登録し、オフで外す', () => {

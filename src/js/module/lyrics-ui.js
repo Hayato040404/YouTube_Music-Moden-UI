@@ -2369,6 +2369,7 @@ const LYRICS_SOURCE_LABELS = {
   ytm: 'YouTube Music',
   simpmusic: 'SimpMusic',
   lyricsplus: 'LyricsPlus',
+  manual: 'Local file',
 };
 
 // 並びは selectLyricsPayload の quality と対応させること。
@@ -2419,45 +2420,193 @@ const setupPointerActivityWatch = () => {
   document.addEventListener('mousedown', notePointerActivity, { passive: true });
 };
 
-// ── ズレ直し ────────────────────────────────────────────
-// 歌詞のズレは、気づくのが歌詞を見ている時なのに、直すつまみは設定パネルの
-// 奥にあった。同じ問題への答え(取得元を替える / ズレを直す)は同じ場所に
-// 置く。値そのものは前からある config.syncOffset で、ここは入口だけ。
+// ── ズレ直し（曲ごと） ──────────────────────────────────────
+// 歌詞のズレは曲（と歌詞の取得元）で違う。なので遅延は曲ごとに保存し、
+// 同じ曲を再生し直したら自動で戻す。config.syncOffset は「今の曲の
+// 実効値」で、読み側(getCurrentPlaybackTimeSec / lyricTimeToVideoTime)は
+// 従来どおりこれだけを見る。
 //
-// 既定では曲が変わるとリセットされる(設定「曲が切り替わったときに
-// オフセットをリセットしない」で変えられる)。曲ごとの手当てなので、
-// 引きずらない方が既定として妥当。
+// 保存先は1キーにまとめたマップ(ytm_lyric_offsets_by_track)。曲ごとに
+// キーを増やすと chrome.storage.local のキー数が際限なく増えるため。
+// 値は 0 の曲を入れない(未保存 = 0 という意味にする)。
+// 従来の全体値(ytm_sync_offset)は互換用として残し、設定
+// 「曲が切り替わったときにオフセットをリセットしない」が ON の時だけ、
+// 曲ごとの設定が無い曲へのフォールバックとして使う。
 const LYRIC_OFFSET_STEP_MS = 100;
 const LYRIC_OFFSET_MAX_MS = 10000;
+const LYRIC_OFFSETS_BY_TRACK_KEY = 'ytm_lyric_offsets_by_track';
+const LYRIC_OFFSETS_BY_TRACK_LIMIT = 500;
+let lyricOffsetsByTrack = null;
+let lyricOffsetsLoadPromise = null;
+let lyricOffsetsPersistTimer = null;
+let lyricOffsetsPersistChain = Promise.resolve();
+
+const clampLyricOffsetMs = (ms) => {
+  const n = Math.round(Number(ms) || 0);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-LYRIC_OFFSET_MAX_MS, Math.min(LYRIC_OFFSET_MAX_MS, n));
+};
+
+const normalizeLyricOffsetsByTrack = (raw) => {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (!k) continue;
+    const clamped = clampLyricOffsetMs(v);
+    if (clamped !== 0) out[String(k)] = clamped;
+  }
+  return out;
+};
+
+const getLyricOffsetTrackKey = () => {
+  if (typeof currentKey !== 'undefined' && currentKey) return String(currentKey);
+  const vid = (typeof currentLyricsVideoId !== 'undefined' && currentLyricsVideoId) || '';
+  return vid ? `video:${vid}` : '';
+};
+
+const ensureLyricOffsetsByTrackLoaded = () => {
+  if (lyricOffsetsByTrack) return Promise.resolve(lyricOffsetsByTrack);
+  if (!lyricOffsetsLoadPromise) {
+    lyricOffsetsLoadPromise = (async () => {
+      try {
+        const raw = await storage.get(LYRIC_OFFSETS_BY_TRACK_KEY);
+        lyricOffsetsByTrack = normalizeLyricOffsetsByTrack(raw);
+      } catch (e) {
+        lyricOffsetsByTrack = {};
+      }
+      return lyricOffsetsByTrack;
+    })();
+  }
+  return lyricOffsetsLoadPromise;
+};
+
+// 連打される前提(±100ms ボタンと数値入力)なので、保存はまとめる。
+// config.syncOffset は即座に反映するので、書き込みを待たずに歌詞は動く。
+const persistLyricOffsetsByTrack = () => {
+  if (lyricOffsetsPersistTimer) clearTimeout(lyricOffsetsPersistTimer);
+  lyricOffsetsPersistTimer = setTimeout(() => {
+    lyricOffsetsPersistTimer = null;
+    const snapshot = { ...(lyricOffsetsByTrack || {}) };
+    lyricOffsetsPersistChain = lyricOffsetsPersistChain
+      .then(() => storage.set(LYRIC_OFFSETS_BY_TRACK_KEY, snapshot))
+      .catch(() => {});
+    void lyricOffsetsPersistChain;
+  }, 250);
+};
+
+const saveLyricOffsetForTrack = (trackKey, ms) => {
+  const clamped = clampLyricOffsetMs(ms);
+  const applyToMap = () => {
+    if (!lyricOffsetsByTrack) lyricOffsetsByTrack = {};
+    if (!trackKey) return;
+    if (clamped === 0) {
+      delete lyricOffsetsByTrack[trackKey];
+    } else {
+      // 古い順の上限に収めるため、更新したら末尾へ回す
+      delete lyricOffsetsByTrack[trackKey];
+      lyricOffsetsByTrack[trackKey] = clamped;
+      const keys = Object.keys(lyricOffsetsByTrack);
+      while (keys.length > LYRIC_OFFSETS_BY_TRACK_LIMIT) {
+        delete lyricOffsetsByTrack[keys.shift()];
+      }
+    }
+    persistLyricOffsetsByTrack();
+  };
+  if (lyricOffsetsByTrack) applyToMap();
+  else void ensureLyricOffsetsByTrackLoaded().then(applyToMap);
+};
+
+const hasSavedLyricOffsetForTrack = (trackKey = getLyricOffsetTrackKey()) => !!(
+  trackKey && lyricOffsetsByTrack &&
+  Object.prototype.hasOwnProperty.call(lyricOffsetsByTrack, trackKey)
+);
 
 const formatLyricOffset = (ms) => {
-  const sec = (Number(ms) || 0) / 1000;
-  return `${sec > 0 ? '+' : ''}${sec.toFixed(1)}s`;
+  const n = clampLyricOffsetMs(ms);
+  return `${n > 0 ? '+' : ''}${n} ms`;
 };
 
 const refreshLyricOffsetUi = () => {
-  if (!ui.uploadMenu) return;
+  if (typeof ui === 'undefined' || !ui.uploadMenu) return;
   const el = ui.uploadMenu.querySelector('[data-role="offset-value"]');
   if (el) el.textContent = formatLyricOffset(config.syncOffset);
+  const saved = hasSavedLyricOffsetForTrack();
+  const status = ui.uploadMenu.querySelector('[data-role="offset-track-status"]');
+  if (status) {
+    status.textContent = t(saved ? 'menu_offset_saved_track' : 'menu_offset_this_track');
+    status.classList.toggle('is-saved', saved);
+  }
+  const hint = (typeof document !== 'undefined') ? document.getElementById('sync-offset-track-hint') : null;
+  if (hint) hint.textContent = t(saved ? 'settings_sync_offset_saved_track' : 'settings_sync_offset_this_track');
+};
+
+// 遅延を変えたら、再生中は次フレームで追随するが、一時停止中は
+// RAF ループが止まっているため歌詞が動かなかった。その場で同期する。
+const syncAmHostAfterOffsetChange = () => {
+  try {
+    if (typeof ui === 'undefined' || !ui.amHost) return;
+    if (typeof getCurrentPlaybackTimeSec !== 'function') return;
+    const v = document.querySelector('video');
+    const playing = !!(v && v.readyState > 0 && !v.paused && !v.ended);
+    ui.amHost.sync(getCurrentPlaybackTimeSec(), playing, ui._amDiscontinuity || 0);
+  } catch (e) { /* 同期できなくても遅延自体は保存されている */ }
 };
 
 const applyLyricOffsetMs = (ms) => {
-  const clamped = Math.max(-LYRIC_OFFSET_MAX_MS, Math.min(LYRIC_OFFSET_MAX_MS, Math.round(Number(ms) || 0)));
+  const clamped = clampLyricOffsetMs(ms);
   config.syncOffset = clamped;
+  saveLyricOffsetForTrack(getLyricOffsetTrackKey(), clamped);
   refreshLyricOffsetUi();
   // 設定パネルを開いている時は、そちらの数値も合わせる
   const input = document.getElementById('sync-offset-input');
   if (input) input.valueAsNumber = clamped;
   void storage.set('ytm_sync_offset', clamped);
+  syncAmHostAfterOffsetChange();
+};
+
+// 曲が切り替わった時に、その曲の保存済み遅延を戻す。
+// 保存が無い曲は、設定で「リセットしない」を選んだ時だけ従来の全体値を継ぎ、
+// それ以外は 0 に戻す(他の曲の遅延を引きずらない)。
+const restoreLyricOffsetForTrack = async (trackKey) => {
+  await ensureLyricOffsetsByTrackLoaded();
+  const saved = trackKey ? lyricOffsetsByTrack[String(trackKey)] : undefined;
+  if (saved !== undefined) config.syncOffset = saved;
+  else if (!config.saveSyncOffset) config.syncOffset = 0;
+  refreshLyricOffsetUi();
+  const input = document.getElementById('sync-offset-input');
+  if (input) input.valueAsNumber = config.syncOffset || 0;
+  return config.syncOffset;
 };
 
 // 取得元バッジから歌詞メニューを開く。
 // メニューは Lyrics ボタンにぶら下がっているので、その場で出すだけでよい。
-const openLyricsMenu = () => {
+const positionLyricsMenu = (anchor) => {
+  if (!ui.uploadMenu || !anchor) return;
+  ui.uploadMenu.style.position = 'fixed';
+  ui.uploadMenu.style.right = 'auto';
+  ui.uploadMenu.style.bottom = 'auto';
+  // Measure while it still has layout (opacity 0, not display:none).
+  const menuRect = ui.uploadMenu.getBoundingClientRect();
+  const anchorRect = anchor.getBoundingClientRect();
+  const width = menuRect.width || 240;
+  const height = menuRect.height || 0;
+  const gap = 8;
+  const left = Math.max(gap, Math.min(anchorRect.left, window.innerWidth - width - gap));
+  let top = anchorRect.bottom + gap;
+  if (height && top + height > window.innerHeight - gap) {
+    top = Math.max(gap, anchorRect.top - height - gap);
+  }
+  ui.uploadMenu.style.left = `${Math.round(left)}px`;
+  ui.uploadMenu.style.top = `${Math.round(top)}px`;
+  ui.uploadMenu.style.transformOrigin = 'top left';
+};
+
+const openLyricsMenu = (anchor) => {
   if (!ui.uploadMenu) return;
   refreshCandidateMenu();
   refreshLockMenu();
   refreshLyricOffsetUi();
+  positionLyricsMenu(anchor);
   ui.uploadMenu.classList.add('visible');
 };
 
@@ -2465,14 +2614,14 @@ const openLyricsMenu = () => {
 // おかしい。開いている時に押しても閉じないのは、外側クリックで閉じる係が
 // 捕捉段階(capture)で先に閉じ、その直後にここが開き直していたため。
 // 閉じる係の方でバッジを除外し、開け閉ては全部ここが持つ。
-const toggleLyricsMenu = () => {
+const toggleLyricsMenu = (anchor) => {
   if (!ui.uploadMenu) return;
   if (ui.uploadMenu.classList.contains('visible')) {
     ui.uploadMenu.classList.remove('visible');
     hideCandidateHoverPreview();
     return;
   }
-  openLyricsMenu();
+  openLyricsMenu(anchor);
 };
 
 function updateLyricsSourceDebugBadge(payload) {
@@ -2498,7 +2647,7 @@ function updateLyricsSourceDebugBadge(payload) {
     const open = (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      toggleLyricsMenu();
+      toggleLyricsMenu(el);
     };
     el.addEventListener('click', open);
     el.addEventListener('keydown', (ev) => {
@@ -2544,6 +2693,9 @@ function applyLyricsSourceBadgeText(el = document.getElementById('ytm-lyrics-sou
   }
   el.textContent = `${t('lyrics_source_prefix')}: ${parts.join(' / ')}`;
   el.title = t('lyrics_source_hint');
+  if (typeof ui !== 'undefined' && ui.chrome && typeof ui.chrome.setSourceLabel === 'function') {
+    ui.chrome.setSourceLabel(el.dataset.sourceLabel);
+  }
 }
 
 function updateLyricsSourceState(payload, notify = true) {
@@ -3133,7 +3285,11 @@ const seekToLyricTime = (lyricTime) => {
   const v = document.querySelector('video');
   if (!v || !Number.isFinite(lyricTime)) return;
   // 連続再生では video の時刻が曲の頭で 0 に戻らないので、曲の始まり(timeOffset)を足す
-  v.currentTime = lyricTimeToVideoTime(lyricTime) + timeOffset;
+  const target = lyricTimeToVideoTime(lyricTime) + timeOffset;
+  // いま光っている行を押しただけで先頭へ巻き戻さない。押下のたびに
+  // currentTime を書き直すと、YTM 側のシーク処理と競合して歌詞が揺れる。
+  if (Math.abs(v.currentTime - target) < 0.08) return;
+  v.currentTime = target;
 };
 
 const findMeaningIndexByTime = (timeSec) => {
@@ -3273,6 +3429,7 @@ const SETTINGS_STORAGE_KEYS = [
   'ytm_ui_scale',
   'ytm_sync_offset',
   'ytm_save_sync_offset',
+  'ytm_lyric_offsets_by_track',
   'ytm_lyric_source_mode',
   'ytm_disabled_lyric_sources',
   'ytm_queue_pinned',
@@ -6467,17 +6624,20 @@ function setupUploadMenu(uploadBtn) {
         <div class="ytm-upload-menu-subtitle" data-ytm-text="menu_timing">${t('menu_timing')}</div>
         <div class="ytm-offset-row">
           <button class="ytm-offset-btn" data-action="offset-minus" data-ytm-title="menu_offset_earlier" title="${t('menu_offset_earlier')}">−</button>
-          <span class="ytm-offset-value" data-role="offset-value">0.0s</span>
+          <span class="ytm-offset-value" data-role="offset-value">0 ms</span>
           <button class="ytm-offset-btn" data-action="offset-plus" data-ytm-title="menu_offset_later" title="${t('menu_offset_later')}">＋</button>
           <button class="ytm-offset-btn ytm-offset-reset" data-action="offset-reset" data-ytm-title="menu_offset_reset" title="${t('menu_offset_reset')}">⟲</button>
         </div>
+        <div class="ytm-offset-track-status" data-role="offset-track-status">${t('menu_offset_this_track')}</div>
       </div>
       <div class="ytm-upload-menu-candidates" style="display:none;">
         <div class="ytm-upload-menu-subtitle" data-ytm-text="menu_pick_other">${t('menu_pick_other')}</div>
         <div class="ytm-upload-menu-candidate-list"></div>
       </div>
     `;
-  ui.btnArea.appendChild(menu);
+  // Keep the menu out of the hidden button area so the full-screen chrome can
+  // open it too. It is fixed-positioned next to whichever control opened it.
+  document.body.appendChild(menu);
   ui.uploadMenu = menu;
   const toggleMenu = (show) => {
     if (!ui.uploadMenu) return;
@@ -6488,7 +6648,7 @@ function setupUploadMenu(uploadBtn) {
   };
   uploadBtn.addEventListener('click', (ev) => {
     ev.stopPropagation();
-    toggleMenu();
+    toggleLyricsMenu(uploadBtn);
   });
   ui.uploadMenu.addEventListener('click', (ev) => {
     // ズレ直しはメニューを閉じない。合うまで何度も押すものなので。
@@ -6534,9 +6694,9 @@ function setupUploadMenu(uploadBtn) {
       if (!ui.uploadMenu) return;
       if (!ui.uploadMenu.classList.contains('visible')) return;
       if (ui.uploadMenu.contains(ev.target) || uploadBtn.contains(ev.target)) return;
-      // 取得元バッジは自分で開け閉てする。ここで先に閉じると、直後に
-      // バッジ側が開き直して二度と閉じられなくなる。
-      if (ev.target?.closest?.('#ytm-lyrics-source-debug')) return;
+      // 取得元バッジと全画面の取得元ボタンは自分で開け閉てする。ここで先に
+      // 閉じると、直後にそちらが開き直して二度と閉じられなくなる。
+      if (ev.target?.closest?.('#ytm-lyrics-source-debug, .bc-provider-btn')) return;
       ui.uploadMenu.classList.remove('visible');
     }, true);
   }
@@ -7614,9 +7774,12 @@ function renderSettingsPanel() {
             <div class="settings-section-title">${t('settings_sec_timing')}</div>
             <div class="settings-group-card">
               <div class="setting-row">
-                 <span class="setting-name">${t('settings_sync_offset')}</span>
+                 <span>
+                   <span class="setting-name">${t('settings_sync_offset')}</span>
+                   <span class="setting-desc" id="sync-offset-track-hint">${t('settings_sync_offset_this_track')}</span>
+                 </span>
                  <div class="setting-number-wrap">
-                   <input type="number" id="sync-offset-input" class="setting-input-number" placeholder="0">
+                   <input type="number" id="sync-offset-input" class="setting-input-number" placeholder="0" min="-10000" max="10000" step="50" inputmode="numeric" aria-describedby="sync-offset-track-hint">
                    <span class="setting-unit">ms</span>
                  </div>
               </div>
@@ -7958,6 +8121,7 @@ function renderSettingsPanel() {
 
   document.getElementById('sync-offset-input').valueAsNumber = config.syncOffset || 0;
   document.getElementById('sync-offset-save-toggle').checked = config.saveSyncOffset;
+  refreshLyricOffsetUi();
 
   // スライダーイベント設定
   // トラックの進捗フィル（CSS変数 --fill）を現在値に合わせて更新する
@@ -8153,8 +8317,11 @@ function renderSettingsPanel() {
     config.uiScale = normalizeUiScale(document.getElementById('ui-scale-slider')?.value);
 
     const offsetVal = document.getElementById('sync-offset-input').valueAsNumber;
-    config.syncOffset = isNaN(offsetVal) ? 0 : offsetVal;
+    config.syncOffset = clampLyricOffsetMs(Number.isNaN(offsetVal) ? 0 : offsetVal);
     config.saveSyncOffset = document.getElementById('sync-offset-save-toggle').checked;
+    // 設定パネルの数値も「今の曲」の遅延として保存する(全体値ではない)
+    saveLyricOffsetForTrack(getLyricOffsetTrackKey(), config.syncOffset);
+    syncAmHostAfterOffsetChange();
 
     // Persist every value before re-rendering. applyLyricsText/loadLyrics read some
     // settings back from storage, so fire-and-forget writes can restore stale values.
@@ -8313,6 +8480,7 @@ function renderSettingsPanel() {
     settingsAutosaveTimer = null;
     settingsCommitAgain = false;
     try {
+      if (lyricOffsetsPersistTimer) { clearTimeout(lyricOffsetsPersistTimer); lyricOffsetsPersistTimer = null; }
       while (settingsCommitInFlight) await settingsCommitInFlight;
       await Promise.all(SETTINGS_STORAGE_KEYS.map(key => storage.remove(key)));
       location.reload();
@@ -8633,6 +8801,8 @@ function initLayout() {
     ui.meaningPanel = document.getElementById('ytm-meaning-panel');
     ui.title = document.getElementById('ytm-custom-title');
     ui.artist = document.getElementById('ytm-custom-artist');
+    ui.artistLine = document.getElementById('ytm-custom-artist-line');
+    ui.album = document.getElementById('ytm-custom-album');
     ui.artwork = document.getElementById('ytm-artwork-container');
     ui.btnArea = document.getElementById('ytm-btn-area');
     ui.appBtnArea = document.getElementById('ytm-app-btn-area');
@@ -8664,6 +8834,12 @@ function initLayout() {
   const info = createEl('div', 'ytm-custom-info-area');
   ui.title = createEl('div', 'ytm-custom-title');
   ui.artist = createEl('div', 'ytm-custom-artist');
+  // BitChord prints artist and album on one truncated line: "Artist — Album".
+  // The album stays a sibling of ui.artist because the artist-link code
+  // replaces ui.artist's children; a nested album would be wiped out.
+  ui.artistLine = createEl('div', 'ytm-custom-artist-line');
+  ui.album = createEl('span', 'ytm-custom-album');
+  ui.artistLine.append(ui.artist, ui.album);
   ui.btnArea = createEl('div', 'ytm-btn-area');
 
   const btns = [];
@@ -8782,8 +8958,11 @@ function initLayout() {
   ui.input.style.display = 'none';
   ui.input.onchange = handleUpload;
   document.body.appendChild(ui.input);
-  info.append(ui.title, ui.artist, ui.btnArea);
-  leftCol.append(ui.artwork, info);
+  info.append(ui.title, ui.artistLine);
+  const metaRow = createEl('div', '', 'bc-meta-row');
+  metaRow.append(info);
+  ui.btnArea.style.display = 'none';
+  leftCol.append(ui.artwork, metaRow, ui.btnArea);
   ui.lyricsStage = createEl('div', 'ytm-lyrics-stage');
   ui.lyrics = createEl('div', 'my-lyrics-container');
   ui.summaryBtn = createEl(
@@ -8806,6 +8985,43 @@ function initLayout() {
   ui.lyricsStage.append(ui.lyrics, ui.meaningPanel);
   ui.wrapper.append(leftCol, ui.lyricsStage);
   document.body.appendChild(ui.wrapper);
+
+  if (typeof BitChordPlayer !== 'undefined') {
+    ui.chrome = BitChordPlayer.attachFullScreenChrome({
+      wrapper: ui.wrapper,
+      leftCol,
+      metaRow,
+      lyricsStage: ui.lyricsStage,
+      onClose: () => setImmersionOpen(false),
+      onOpenSourceMenu: (anchor) => {
+        if (ui.uploadMenu?.classList.contains('visible')) toggleLyricsMenu();
+        else openLyricsMenu(anchor);
+      },
+      onTogglePip: () => PipManager.toggle(),
+      onUploadLyrics: () => ui.input?.click(),
+      onOpenSettings: async () => {
+        if (ui.settings?.classList.contains('active')) closeSettings();
+        else await openSettings();
+      },
+      onOpenLyricsCard: () => {
+        if (typeof LyricCard !== 'undefined') LyricCard.start();
+      },
+      onOpenSwitchVersion: (anchor) => setupSwitchPanel(anchor),
+      onOpenSummary: () => showMeaningSummaryPopup(),
+      onOpenReplay: () => {
+        if (!ui.replayPanel) createReplayPanel();
+        ui.replayPanel.classList.add('active');
+        ReplayManager.renderUI();
+      },
+      onSyncQueue: (targetEl) => {
+        if (typeof QueueManager !== 'undefined' && typeof QueueManager.syncQueue === 'function') {
+          QueueManager.syncQueue(targetEl);
+        }
+      },
+      // フルスクリーンバーの時刻とシークも、歌詞と同じ曲内時間に合わせる
+      getPlaybackOffset: () => timeOffset,
+    });
+  }
   ensureMeaningSummaryDialog();
   refreshMeaningUi();
   setupMeaningPanelHoverEvents();
@@ -9807,8 +10023,20 @@ function renderLyrics(data) {
   _activeRowsHaveCharSpans = true;
   const hasData = Array.isArray(data) && data.length > 0;
   document.body.classList.toggle('ytm-no-lyrics', !hasData);
+  ui.lyrics.classList.toggle('ytm-lyrics-empty', !hasData);
+  ui.lyricsStage?.classList.toggle('ytm-lyrics-stage-empty', !hasData);
   document.body.classList.toggle('ytm-has-timestamp', hasTimestamp);
   document.body.classList.toggle('ytm-no-timestamp', !hasTimestamp);
+
+  if (!hasData) {
+    const emptyState = createEl('div', '', 'lyrics-empty-state');
+    const title = createEl('strong', '', 'lyrics-empty-title');
+    title.textContent = t('lyrics_empty_title');
+    const hint = createEl('span', '', 'lyrics-empty-hint');
+    hint.textContent = t('lyrics_empty_hint');
+    emptyState.append(title, hint);
+    ui.lyrics.appendChild(emptyState);
+  }
 
   const fragment = document.createDocumentFragment();
   const usedMainDynamicIndices = new Set();
@@ -9826,17 +10054,23 @@ function renderLyrics(data) {
   data.forEach((line, index) => {
     const row = createEl('div', '', 'lyric-line');
 
+    const lyricText = String(line?.text ?? '').trim();
+    const followingTime = Number(data[index + 1]?.time);
+    if (!lyricText && Number.isFinite(line?.time) && Number.isFinite(followingTime) && followingTime - line.time >= 4) {
+      row.classList.add('empty-line', 'instrumental-gap');
+      const label = createEl('span', '', 'instrumental-label');
+      label.textContent = t('lyrics_instrumental');
+      row.appendChild(label);
+    } else if (!lyricText) {
+      row.classList.add('empty-line');
+    }
+
     if (line && line.duetSide === 'right') {
       row.classList.add('sub-vocal');
     } else if (line && line.duetSide === 'left') {
       row.classList.add('main-vocal');
     }
     applySingerMetadataToRow(row, line, currentSingerMetadata);
-
-    if (line && typeof line === 'object') {
-      line._dynamicRenderStartSec = null;
-      line._dynamicRenderEndSec = null;
-    }
 
     if (typeof line.time === 'number') {
       row.dataset.startTime = String(line.time);
@@ -9875,6 +10109,15 @@ function renderLyrics(data) {
           }
         }
       }
+    }
+
+    // Keep the resolved dynamic line for TTML generation. `dyn` is assigned
+    // above, so this must stay after the lookup (accessing it earlier hits the
+    // temporal dead zone and aborts rendering for every non-empty lyric list).
+    if (line && typeof line === 'object') {
+      line._resolvedDyn = dyn || null;
+      line._dynamicRenderStartSec = null;
+      line._dynamicRenderEndSec = null;
     }
 
     // 本編の最後の語の塗りに使う終わり(ハモリの終わりではない)
@@ -9987,13 +10230,17 @@ function renderLyrics(data) {
     fragment.appendChild(row);
   });
 
-  ui.lyrics.appendChild(fragment);
-  if (useWordSync) {
-    prefetchLyricLineSweeps(Array.from(ui.lyrics.querySelectorAll('.lyric-line.ytm-word-sync, .lyric-bg.ytm-bg-sync')));
-  }
+  // PiP は本体の行をそのままコピーして使うが、am-lyrics 方式では行が
+  // 本体DOMに入らないため、開いた直後の PiP が空になる。直近の行を
+  // 覚えておき、PiP を開くときにコピーできるようにする。
+  ui._lastLyricRowsFragment = fragment.cloneNode(true);
+  ui._lastLyricRowsMeta = { hasData, hasTimestamp };
 
   if (PipManager.pipWindow && PipManager.pipLyricsContainer) {
-    PipManager.pipLyricsContainer.innerHTML = ui.lyrics.innerHTML;
+    // Keep the main-window rows as well; appending a DocumentFragment moves
+    // its children and would leave the normal renderer with an empty fragment.
+    PipManager.pipLyricsContainer.replaceChildren(fragment.cloneNode(true));
+    PipManager.pipLyricsContainer._ytmRowsDirty = true;
     if (useWordSync) {
       // PIP は幅が違うので語の横位置も違う。向こうの文書で測り直す。
       prefetchLyricLineSweeps(
@@ -10010,8 +10257,56 @@ function renderLyrics(data) {
     }
   }
   if (typeof KoreanPronunciation !== 'undefined') {
-    KoreanPronunciation.decorate(ui.lyrics);
     if (PipManager.pipLyricsContainer) KoreanPronunciation.decorate(PipManager.pipLyricsContainer);
+  }
+
+  if (typeof BitChordPlayer !== 'undefined' &&
+      typeof BitChordPlayer.supportsAmLyrics === 'function' &&
+      BitChordPlayer.supportsAmLyrics() &&
+      typeof LyricsTtml !== 'undefined') {
+    if (!hasData) {
+      if (ui.amHost) {
+        ui.amHost.destroy();
+        ui.amHost = null;
+      }
+      ui.lyrics.innerHTML =
+        `<div class="bc-lyrics-empty">` +
+        `<p class="bc-lyrics-empty-title">${t('lyrics_empty_title') || 'No lyrics available'}</p>` +
+        `<p>${t('lyrics_empty_hint') || 'None of the lyric providers has this song.'}</p>` +
+        `</div>`;
+    } else {
+      const isAppleTtml =
+        typeof lastRawLyricsText === 'string' &&
+        /<tt\b/i.test(lastRawLyricsText) &&
+        !config.syncOffset;
+      const ttml = isAppleTtml
+        ? lastRawLyricsText
+        : LyricsTtml.fromYtmLines(data, {
+            hasTimestamp,
+            resolveDyn: (l) => l?._resolvedDyn || null,
+            language: config.mainLang || 'en',
+          });
+      if (!ui.amHost || !ui.amHost.element?.isConnected) {
+        ui.amHost = BitChordPlayer.createAmLyricsHost(ui.lyrics, {
+          onSeek: (sec) => seekToLyricTime(sec),
+        });
+      }
+      ui.amHost.setTtml(ttml);
+      const curTime = getCurrentPlaybackTimeSec();
+      const v = document.querySelector('video');
+      ui.amHost.sync(curTime, !!(v && v.readyState > 0 && !v.paused && !v.ended), 0);
+    }
+    if (ui.chrome && typeof ui.chrome.syncMenuVisibility === 'function') {
+      ui.chrome.syncMenuVisibility({ hasLyrics: hasData, isMovie: moviemode === true });
+    }
+  } else {
+    ui.lyrics.appendChild(fragment);
+    if (useWordSync) {
+      prefetchLyricLineSweeps(Array.from(ui.lyrics.querySelectorAll('.lyric-line.ytm-word-sync, .lyric-bg.ytm-bg-sync')));
+    }
+    if (typeof KoreanPronunciation !== 'undefined') {
+      KoreanPronunciation.decorate(ui.lyrics);
+    }
   }
   refreshCompletedLyrics(getCurrentPlaybackTimeSec(), document.querySelector('video')?.duration);
 }
@@ -10099,6 +10394,7 @@ const LYRIC_LIGHT_FRAME_MS = 1000 / 30;
 // タイマーは少し遅れて来ることがある。その分早めに起きて、rAF で画面に合わせる
 const LYRIC_FRAME_SLACK_MS = 4;
 let _lyricLoopRanAt = 0;
+let _lyricLoopErrorLogged = false;
 const nextLyricEventSec = (t) => {
   let next = Infinity;
   const consider = (x) => { if (Number.isFinite(x) && x > t && x < next) next = x; };
@@ -10586,7 +10882,12 @@ const setAdPlayingState = (on) => {
 };
 
 function startLyricRafLoop() {
-  if (isRafLoopRunning) return;
+  if (isRafLoopRunning) {
+    // ループ内で拾えなかった例外があると、フラグだけが立ったまま二度と
+    // 再開しなくなる。最後に動いてから十分経っているなら作り直す。
+    if (performance.now() - _lyricLoopRanAt < 1500) return;
+    cancelLyricRaf();
+  }
   isRafLoopRunning = true;
   cancelLyricRaf();
   _cachedVideoEl = null;
@@ -10674,6 +10975,7 @@ function startLyricRafLoop() {
 
   const loop = () => {
     _lyricLoopRanAt = performance.now();
+    try {
     const v = _cachedVideoEl || (_cachedVideoEl = document.querySelector('video'));
 
     if (v) {
@@ -10723,18 +11025,22 @@ function startLyricRafLoop() {
         if (_lastRafPlaybackTime >= 0 && t < _lastRafPlaybackTime - 1.5) {
           if (ui.lyrics) ui.lyrics._instantNextScroll = true;
           if (PipManager.pipLyricsContainer) PipManager.pipLyricsContainer._instantNextScroll = true;
+          ui._amDiscontinuity = (ui._amDiscontinuity || 0) + 1;
         }
         _lastRafPlaybackTime = t;
 
         // ハイライト更新で例外が出てもRAFループを止めないようにする
         // （止まると isRafLoopRunning が true のまま再開せず、ハイライトが永久停止するため）
         try {
+          if (ui.amHost) {
+            ui.amHost.sync(t, true, ui._amDiscontinuity || 0);
+          }
           if (animatedCaptionData && config.useAnimatedCaptions) {
             updateAnimatedCaptionStage(t);
           }
           if (!animatedCaptionData && lyricsData.length && hasTimestamp) {
             refreshCompletedLyrics(t, v.duration);
-            updateLyricHighlight(t);
+            if (!ui.amHost || PipManager.pipWindow) updateLyricHighlight(t);
           }
         } catch (err) {
           console.warn('[YTM] lyric highlight update failed:', err);
@@ -10745,7 +11051,9 @@ function startLyricRafLoop() {
 
         scheduleNextFrame();
       } else {
-        if (!animatedCaptionData) refreshCompletedLyrics(v.ended ? v.duration : getCurrentPlaybackTimeSec(), v.duration);
+        const pausedTime = v.ended ? v.duration : getCurrentPlaybackTimeSec();
+        if (ui.amHost) ui.amHost.sync(pausedTime, false, ui._amDiscontinuity || 0);
+        if (!animatedCaptionData) refreshCompletedLyrics(pausedTime, v.duration);
         // 文字の動きは合成側の時計で走っているので、明示的に止めないと
         // 一時停止中も歌詞だけ動き続ける。
         pauseAllLyricWordMotion();
@@ -10754,6 +11062,19 @@ function startLyricRafLoop() {
     } else {
       pauseAllLyricWordMotion();
       isRafLoopRunning = false;
+    }
+    } catch (err) {
+      // 1 回の例外でフラグだけが立ったままになり、歌詞が永久に止まることが
+      // あった。必ずフラグを戻し、少し後にやり直す。
+      isRafLoopRunning = false;
+      if (!_lyricLoopErrorLogged) {
+        _lyricLoopErrorLogged = true;
+        console.warn('[YTM] lyric loop stopped unexpectedly:', err);
+      }
+      cancelLyricRaf();
+      setTimeout(() => {
+        if (lyricLoopVisible()) startLyricRafLoop();
+      }, 1000);
     }
   };
 
@@ -11054,6 +11375,10 @@ function updateLyricHighlight(currentTime) {
   if (PipManager.pipWindow && PipManager.pipLyricsContainer) {
     targets.push(PipManager.pipLyricsContainer);
   }
+  // PiP を開き直すと行は clone された新品で active を持たない。
+  // _previousActiveIndices は同じままなので、差分なしと判定して
+  // ハイライトが付かない。行を差し替えた側がこの印を立てる。
+  const rowsDirty = targets.some((c) => c._ytmRowsDirty === true);
 
   const activeIndices = new Set();
   if (idx >= 0 && idx < lyricsData.length) {
@@ -11150,7 +11475,7 @@ function updateLyricHighlight(currentTime) {
   // 完全に変化のないフレームは行ループ自体をスキップ
   // （アクティブ行に1文字同期がある場合のみ毎フレームの更新が必要）
   const scrollPending = targets.some(c => idx !== (c._lastScrolledIndex ?? -1));
-  if (!activeChanged && !scrollPending && !_activeRowsHaveCharSpans) {
+  if (!activeChanged && !scrollPending && !rowsDirty && !_activeRowsHaveCharSpans) {
     lastActiveIndex = idx;
     if (meaningPanelVisible) {
       syncMeaningPanelToPlayback(false, t);
@@ -11168,7 +11493,7 @@ function updateLyricHighlight(currentTime) {
   // active の集合が変わらず、スクロールの追従も済んでいるなら、
   // 「どの行が past か」も前のフレームから変わらない(idx が動けば
   //  _lastScrolledIndex とずれて scrollPending が立つ)。塗る行だけ見る。
-  const needsFullRowPass = activeChanged || scrollPending;
+  const needsFullRowPass = activeChanged || scrollPending || rowsDirty;
 
   targets.forEach(container => {
     const rows = container.children;
@@ -11209,7 +11534,7 @@ function updateLyricHighlight(currentTime) {
 
       if (isActive) {
         // 状態遷移時のみクラス操作（active でなかった→active になった）
-        if (activeChanged && !_previousActiveIndices.has(i)) {
+        if ((activeChanged || rowsDirty) && (rowsDirty || !_previousActiveIndices.has(i))) {
           r.classList.add('active');
           if (r.classList.contains('has-translation')) {
             r.classList.add('show-translation');
@@ -11270,7 +11595,7 @@ function updateLyricHighlight(currentTime) {
         }
 
         if (paintActiveLyricRow(r, t)) sawActiveCharSpans = true;
-      } else if (activeChanged && _previousActiveIndices.has(i)) {
+      } else if ((activeChanged && _previousActiveIndices.has(i)) || (rowsDirty && r.classList.contains('active'))) {
         // 状態遷移: active→非active になった行のみリセット
         r.classList.remove('active');
         r.classList.remove('show-translation');
@@ -11293,6 +11618,9 @@ function updateLyricHighlight(currentTime) {
     }
   });
 
+  if (rowsDirty) {
+    targets.forEach((c) => { c._ytmRowsDirty = false; });
+  }
   if (activeChanged) {
     _previousActiveIndices = new Set(activeIndices);
   }
@@ -11693,7 +12021,12 @@ const applyImmersionShown = (shown) => {
   // 操作バーを自動で隠す設定の時、開いた瞬間はバーの場所が分かるように少し出す
   if (typeof BarAutoHide !== 'undefined') BarAutoHide.syncImmersionShown(shown);
   // 閉じている間は歌詞のループを止めている(lyricLoopVisible)ので、開いたら回し直す
-  if (shown) startLyricRafLoop();
+  if (shown) {
+    startLyricRafLoop();
+    ui.chrome?.startLoop();
+  } else {
+    ui.chrome?.stopLoop();
+  }
   syncFluidBg();
   // 新バーの幅合わせ(右の列が収まる幅・時刻を隠すか)は、開いた時点で済ませる。
   // 見張り(0.6 秒後)まで待つと、閉じた時に外した幅のまま一度出てから
@@ -12153,20 +12486,10 @@ const tick = async () => {
     // 途中から開いた時(見届けていない)は、今の位置がそのまま正しい
     _trackStartGuardAt = sawTransition ? performance.now() : 0;
 
-    if (!config.saveSyncOffset) {
-      if (isFirstSongDetected) {
-        isFirstSongDetected = false;
-      } else {
-        const offsetInput = document.getElementById('sync-offset-input');
-        if (offsetInput) {
-          offsetInput.value = 0;
-        }
-        config.syncOffset = 0;
-        storage.set('ytm_sync_offset', 0);
-      }
-    } else {
-      isFirstSongDetected = false;
-    }
+    isFirstSongDetected = false;
+    // 曲ごとの遅延があればそれを戻す。無ければ「リセットしない」設定の時だけ
+    // 全体値を継ぎ、それ以外は 0 に戻す(前の曲の遅延を引きずらない)。
+    await restoreLyricOffsetForTrack(key);
 
     clearLyricsLateRetry();
 
@@ -12239,6 +12562,7 @@ const tick = async () => {
       setTimeout(() => {
         if (PipManager && PipManager.pipWindow) {
           PipManager.updateLikeState();
+          PipManager.updateTransportState?.();
         }
       }, 1000);
     }
@@ -12477,8 +12801,16 @@ function updateMetaUI(meta) {
   _titleMeta = meta;
   setTitleText(ui.title, shownTitleFor(meta));
   showArtistNameOnly(meta);
+  if (ui.album) {
+    const album = String(meta.album || '').trim();
+    ui.album.textContent = album ? `${meta.artist ? ' — ' : ''}${album}` : '';
+  }
   updateArtworkUI(meta);
-  ui.lyrics.innerHTML = '<div class="lyric-loading" style="opacity:0.5; padding:20px;">Loading...</div>';
+  if (ui.amHost) {
+    ui.amHost.destroy();
+    ui.amHost = null;
+  }
+  ui.lyrics.innerHTML = '<div class="bc-lyrics-empty"><div class="bc-spinner"></div></div>';
   updateArtistLink(meta);
 }
 
@@ -12510,7 +12842,13 @@ function updateArtworkUI(meta) {
     const placeArtwork = () => {
       if (artworkPlaced || bgToken !== _bgLoadToken) return;
       artworkPlaced = true;
-      ui.artwork.replaceChildren(img);
+      const glow = document.createElement('img');
+      glow.className = 'ytm-artwork-glow';
+      glow.src = img.src;
+      glow.alt = '';
+      glow.setAttribute('aria-hidden', 'true');
+      img.className = 'ytm-artwork-main';
+      ui.artwork.replaceChildren(glow, img);
       if (ui.summaryBtn) ui.artwork.appendChild(ui.summaryBtn);
       // PiP も同じ時に差し替える(曲が変わった瞬間に写すと前の曲の画像になる)
       PipManager.updateArtwork(img.src);
@@ -12529,8 +12867,8 @@ function updateArtworkUI(meta) {
         ctx.drawImage(img, 0, 0, 64, 64);
         const blurredDataUrl = canvas.toDataURL();
         ui.bg.style.backgroundImage = `url(${blurredDataUrl})`;
-        // Apple Music 風の背景(fluid-bg.js)にも同じぼかしたジャケットを渡す
-        if (typeof FluidBg !== 'undefined') FluidBg.setArtwork(canvas);
+        // BitChord MeshBackdrop (fluid-bg.js) には元画像を渡して正確な 4x4 メッシュカラーを抜く
+        if (typeof FluidBg !== 'undefined') FluidBg.setArtwork(img);
         applyArtworkDim(measureArtworkLuminance(ctx, 64));
         // 自前のプレイヤーバーを満たす色
         PlayerBar.setTint(PlayerBar.tintFromPixels(ctx.getImageData(0, 0, 64, 64).data, 64));
@@ -12667,6 +13005,7 @@ const runtimeSettingsReady = (async function applySavedRuntimeSettings() {
   ]);
   if (savedOffset !== null && Number.isFinite(Number(savedOffset))) config.syncOffset = Number(savedOffset);
   if (savedOffsetEnabled !== null) config.saveSyncOffset = !!savedOffsetEnabled;
+  await ensureLyricOffsetsByTrackLoaded();
   config.useLrcLibFallback = true;
   config.lyricSourceMode = normalizeSourceMode(savedSourceMode);
   config.disabledLyricSources = normalizeDisabledLyricSources(await storage.get(DISABLED_LYRIC_SOURCES_KEY));

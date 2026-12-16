@@ -802,7 +802,7 @@ test('▼: Immersion を切って曲を大きく出している(プレイヤー�
 test('▼▲: Immersion の出し入れ・プレイヤーページの開閉と同時に合わせる(次の tick を待たない)', () => {
   // tick は ▼▲ を合わせた後に Immersion の出し入れを変えるので、それだけだと
   // 開閉の直後に前の状態のまま残っていた
-  assert.match(ui, /const applyImmersionShown = \(shown\) => \{[\s\S]{0,160}syncBarPlayerButton\(\);[\s\S]{0,400}?\n\};/)
+  assert.match(ui, /const applyImmersionShown = \(shown\) => \{[\s\S]{0,160}syncBarPlayerButton\(\);[\s\S]{0,600}?\n\};/)
   assert.match(ui, /_layoutObserver = new MutationObserver\(\(\) => \{[\s\S]{0,120}syncBarPlayerButton\(\);\s*scheduleTick\(\);/)
 })
 

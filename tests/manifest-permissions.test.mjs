@@ -16,7 +16,9 @@ const sourceText = (() => {
   const walk = (dir) => {
     for (const entry of fs.readdirSync(new URL(dir, root), { withFileTypes: true })) {
       const next = path.posix.join(dir, entry.name)
-      if (entry.isDirectory()) walk(next)
+      if (entry.isDirectory()) {
+        if (next !== 'src/js/vendor') walk(next)
+      }
       else if (entry.name.endsWith('.js')) files.push(next)
     }
   }

@@ -107,6 +107,11 @@
       cursor: pointer;
     }
 
+    .provider-head input:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
     .badge {
       font-size: 11px;
       font-weight: 600;
@@ -175,7 +180,7 @@
       overflow: hidden;
       color-scheme: dark;
       --fg: rgba(255, 255, 255, 0.9);
-      --muted: rgba(255, 255, 255, 0.45);
+      --muted: rgba(255, 255, 255, 0.55);
       --line: rgba(255, 255, 255, 0.06);
       --acc: #ff2d55;
       background: transparent;
@@ -276,6 +281,7 @@
     }
 
     .embed .provider-head input:focus-visible {
+      outline: none;
       box-shadow: 0 0 0 3px rgba(255, 45, 85, 0.4);
     }
 
@@ -320,7 +326,7 @@
     .embed .hosts {
       margin: 3px 56px 0 0;
       font-size: 10.5px;
-      opacity: 0.6;
+      opacity: 0.8;
     }
 
     .embed #status {

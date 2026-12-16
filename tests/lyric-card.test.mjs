@@ -184,7 +184,8 @@ test('リンクはカードの最初の行から始まる(&t=秒、切り捨て)
 test('X とリンクのコピーは、どちらも時刻付きのリンクを使う。文言は 4 言語ぶんある', () => {
   assert.match(cardSource, /const url = songUrl\(startSec\);\s*const params = new URLSearchParams\(\{ text: postTextFor\(info, !!\(url && startSec\)\) \}\);/)
   assert.match(cardSource, /const linkBtn = root\.querySelector\('\.replay-share-link'\);\s*const url = songUrl\(startSec\);/)
-  assert.match(uiSource, /v\.currentTime = lyricTimeToVideoTime\(lyricTime\) \+ timeOffset;/)
+  assert.match(uiSource, /const target = lyricTimeToVideoTime\(lyricTime\) \+ timeOffset;/)
+  assert.match(uiSource, /v\.currentTime = target;/)
   for (const key of ['lyric_card_post_credit', 'lyric_card_post_credit_title', 'lyric_card_post_listen_at', 'lyric_card_post_listen']) {
     assert.equal((nsSource.match(new RegExp(`\\b${key}:`, 'g')) || []).length, 4, key)
   }

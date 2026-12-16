@@ -1,11 +1,4 @@
-// Apple Music 風の背景(fluid-bg.js、WebGL)。
-//
-//   - 以前の背景は画面の 2 倍角(200vmax)の 2 枚を回していて、合成用の面だけで
-//     数百 MB 使い、GPU も重かった(隔離 Chrome で GPU 8.1 秒/分 → 3.8 秒/分)。
-//     軽さの前提(小さく描いて引き伸ばす・回数を絞る)を崩さない。
-//   - 明るさは canvas の中で掛ける(背景の明るさ 0 で真っ黒になる)。
-//   - 描いている間は以前の背景の 2 枚とアニメーションを止める。
-
+// BitChord/web MeshBackdrop port (fluid-bg.js).
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import test from 'node:test'
@@ -16,18 +9,12 @@ const ui = read('src/js/module/lyrics-ui.js')
 const css = read('src/css/style.css')
 const manifest = JSON.parse(read('manifest.json'))
 
-test('小さく描いて引き伸ばし、描く回数を絞る', () => {
-  const div = Number(src.match(/const RES_DIV = (\d+);/)[1])
-  const fps = Number(src.match(/const FPS = (\d+);/)[1])
-  assert.ok(div >= 4, `RES_DIV=${div}`)
-  assert.ok(fps <= 15, `FPS=${fps}`)
-})
-
-test('明るさは <html> の style から読み、シェーダーで掛ける', () => {
-  assert.match(src, /document\.documentElement\.style/)
-  assert.match(src, /'--ytm-bg-brightness'/)
-  assert.match(src, /'--ytm-bg-art-dim'/)
-  assert.match(src, /\* uBright/)
+test('4x4 メッシュグラデーションと 2D フォールバック (64x40) を持つ', () => {
+  assert.match(src, /const GRID = 4;/)
+  assert.match(src, /const FRAME_MS = 1000 \/ 30;/)
+  assert.match(src, /const SMALL_WIDTH = 64;/)
+  assert.match(src, /const SMALL_HEIGHT = 40;/)
+  assert.match(src, /pow\(sum \/ weight, vec3\(1\.0 \/ 2\.2\)\)/)
   assert.ok(!/getComputedStyle/.test(src.replace(/\/\/.*$/gm, '')), 'getComputedStyle はスタイルの計算を起こす')
 })
 

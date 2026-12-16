@@ -118,7 +118,7 @@ test('デバッグで増えるのはコンソールへの記録だけ', () => {
 
 test('押すと歌詞メニューが開く', () => {
   assert.match(fnSource, /el\.addEventListener\('click', open\)/)
-  assert.match(fnSource, /toggleLyricsMenu\(\)/)
+  assert.match(fnSource, /toggleLyricsMenu\((?:el)?\)/)
   assert.match(fnSource, /role', 'button'/, '読み上げから押せることが分からない')
 })
 

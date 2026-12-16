@@ -64,8 +64,8 @@ test('薄い行は不透明の字をまとめて薄める(本体と PiP)', () =>
     /opacity: 1;/)
 
   const pipMain = block(pip, 'body:not(.ytm-no-timestamp) .lyric-line:not(.active) .lyric-main {')
-  assert.match(pip, /\.lyric-line \{[^}]*color: rgba\(255, 255, 255, 0\.25\) !important;/)
-  assert.match(pipMain, /opacity: 0\.25;/)
+  assert.match(pip, /\.lyric-line \{[^}]*color: rgba\(255,\s*255,\s*255,\s*0\.46\) !important;/)
+  assert.match(pipMain, /opacity: 0\.46;/)
   assert.match(block(pip, 'body:not(.ytm-no-timestamp) .lyric-line:not(.active):hover .lyric-main {'), /opacity: 0\.6;/)
 })
 

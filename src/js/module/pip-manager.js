@@ -31,11 +31,15 @@
       
 const forceStyle = pipDoc.createElement('style');
       forceStyle.textContent = `
+      @font-face { font-family: 'DM Sans'; font-style: normal; font-weight: 400 800; font-display: swap; src: url('${chrome.runtime.getURL('src/assets/fonts/dm-sans-latin.woff2')}') format('woff2'); }
+      @font-face { font-family: 'DM Sans'; font-style: normal; font-weight: 400 800; font-display: swap; src: url('${chrome.runtime.getURL('src/assets/fonts/dm-sans-latin-ext.woff2')}') format('woff2'); }
+      @font-face { font-family: 'BitChord SF Pro Display'; font-style: normal; font-weight: 400; font-display: swap; src: url('${chrome.runtime.getURL('src/assets/fonts/sf-pro-display-regular.woff2')}') format('woff2'); }
+      @font-face { font-family: 'BitChord SF Pro Display'; font-style: normal; font-weight: 700; font-display: swap; src: url('${chrome.runtime.getURL('src/assets/fonts/sf-pro-display-bold.woff2')}') format('woff2'); }
         /* 画面全体：SF Proへのこだわりと背景の固定 */
         html, body {
           margin: 0; padding: 0; width: 100vw; height: 100vh; overflow: hidden; background: #000;
           position: fixed; inset: 0;
-          font-family: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+          font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
           color: #fff; cursor: default;
           -webkit-font-smoothing: antialiased;
         }
@@ -80,11 +84,11 @@ const forceStyle = pipDoc.createElement('style');
             pointer-events: auto; overflow: hidden;
         }
         #pip-title {
-            font-size: 16px; font-weight: 700; margin-bottom: 1px;
+            font-size: 17px; line-height: 22px; font-weight: 600; margin-bottom: 1px;
             display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
         }
         #pip-artist {
-            font-size: 14px; color: rgba(255,255,255,0.5); font-weight: 500;
+            font-size: 15px; line-height: 20px; color: rgba(255,255,255,0.64); font-weight: 400;
             display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
         }
 
@@ -92,7 +96,8 @@ const forceStyle = pipDoc.createElement('style');
         #pip-lyrics-container {
             position: absolute; inset: 0;
             overflow-y: auto; text-align: left;
-            padding: 120px 24px 160px 24px; 
+            padding: 120px 24px 160px 24px;
+      scroll-padding-top: 30%; 
             box-sizing: border-box;
             mask-image: linear-gradient(to bottom, transparent 0%, transparent 70px, black 120px, black 70%, transparent 100%);
             -webkit-mask-image: linear-gradient(to bottom, transparent 0%, transparent 70px, black 120px, black 70%, transparent 100%);
@@ -182,13 +187,14 @@ const forceStyle = pipDoc.createElement('style');
 
         .lyric-line {
       
-          font-size: 26px !important; 
-          font-weight: 800 !important;
+          font-size: 26px !important;
+      font-family: 'BitChord SF Pro Display', 'DM Sans', system-ui, sans-serif; 
+          font-weight: 700 !important;
           letter-spacing: -0.015em !important;
-          margin-bottom: 16px !important; 
-          line-height: 1.35 !important;
+          margin-bottom: 0.7em !important; 
+          line-height: 1.2 !important;
           
-          color: rgba(255, 255, 255, 0.25) !important; 
+          color: rgba(255,255,255,0.46) !important; 
           filter: blur(1.5px) !important;
           transform: scale(0.85) !important; 
           transform-origin: left center !important; 
@@ -394,10 +400,10 @@ const forceStyle = pipDoc.createElement('style');
 
         /* 薄い行は字を不透明で描いて本文ごと薄める(本体の style.css の
            .lyric-main と同じ)。行の rgba のまま描くと、詰めた字間で重なる所
-           (tt の横棒など)だけ 2 回塗られて明るく浮く。濃さは元の 0.25 / 0.6。 */
+           (tt の横棒など)だけ 2 回塗られて明るく浮く。濃さは BitChord と同じ 0.46 / 0.6。 */
         body:not(.ytm-no-timestamp) .lyric-line:not(.active) .lyric-main {
           color: #fff;
-          opacity: 0.25;
+          opacity: 0.46;
           transition: opacity 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
         }
         body:not(.ytm-no-timestamp) .lyric-line:not(.active):hover .lyric-main {
@@ -420,7 +426,7 @@ const forceStyle = pipDoc.createElement('style');
         
         .controls-box { 
             position: absolute; bottom: 0; left: 0; width: 100%;
-            display: flex; align-items: center; justify-content: center; gap: 36px; 
+            display: flex; align-items: center; justify-content: center; gap: 14px; 
             padding: 30px 0 50px 0; box-sizing: border-box;
             z-index: 20; 
             background: linear-gradient(to top, rgba(0,0,0,0.15) 0%, transparent 100%);
@@ -446,6 +452,8 @@ const forceStyle = pipDoc.createElement('style');
         .top-right-btn { width: 36px; height: 36px; flex-shrink: 0; background: rgba(255, 255, 255, 0.1); }
         .top-right-btn svg { width: 18px; height: 18px; }
         .top-right-btn.liked { color: #ffffff; }
+      .control-btn.toggle-btn.is-on { background: rgba(255,255,255,0.28); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.4); }
+      .control-btn.toggle-btn[aria-pressed="false"] { opacity: 0.55; }
 
         /* ── 動画モードの PiP ──────────────────────────────
            窓の形で 2 通りに並べる。
@@ -634,7 +642,8 @@ pipDoc.body.innerHTML = `
             <div id="pip-lyrics-container"></div>
             
             <div class="controls-box">
-                <button id="pip-prev-btn" class="control-btn sub-btn">
+                <button id="pip-shuffle-btn" class="control-btn sub-btn toggle-btn" type="button" aria-label="Shuffle" aria-pressed="false" title="Shuffle"><svg viewBox="2 0 28 28" fill="currentColor" aria-hidden="true"><path d="M20.767 20.44a.81.81 0 00.49-.183l2.58-2.174c.316-.266.316-.681 0-.955l-2.58-2.183a.81.81 0 00-.49-.183c-.415 0-.673.258-.673.673v1.245h-1.162c-.739 0-1.195-.233-1.718-.847l-1.527-1.801 1.527-1.81c.54-.63.946-.847 1.677-.847h1.203v1.279c0 .407.258.664.673.664a.801.801 0 00.49-.174l2.58-2.175c.316-.266.316-.69 0-.955l-2.58-2.183a.761.761 0 00-.49-.183c-.415 0-.673.258-.673.665v1.386h-1.212c-1.228 0-1.992.34-2.863 1.386l-1.412 1.668-1.469-1.751c-.805-.946-1.569-1.303-2.747-1.303H8.896c-.53 0-.896.348-.896.838s.365.838.896.838h1.437c.697 0 1.162.225 1.685.847l1.519 1.801-1.52 1.81c-.53.623-.954.847-1.643.847H8.896c-.53 0-.896.348-.896.838s.365.838.896.838h1.536c1.179 0 1.901-.356 2.706-1.303l1.478-1.751 1.444 1.718c.822.98 1.627 1.336 2.822 1.336h1.212v1.412c0 .415.258.672.673.672z"/></svg></button>
+        <button id="pip-prev-btn" class="control-btn sub-btn">
                     <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
                 </button>
                 <button id="pip-play-pause-btn" class="control-btn main-btn">
@@ -644,12 +653,28 @@ pipDoc.body.innerHTML = `
                 <button id="pip-next-btn" class="control-btn sub-btn">
                     <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
                 </button>
+        <button id="pip-repeat-btn" class="control-btn sub-btn toggle-btn" type="button" aria-label="Repeat off" aria-pressed="false" title="Repeat"><svg viewBox="2 0 28 28" fill="currentColor" aria-hidden="true"><path id="pip-repeat-icon-path" d="M9.545 14.272a.856.856 0 00.863-.855v-.448c0-1.004.706-1.677 1.785-1.677h5.005v1.362c0 .407.258.664.673.664a.745.745 0 00.49-.183l2.581-2.166c.316-.266.316-.69 0-.955l-2.581-2.183a.745.745 0 00-.49-.183c-.415 0-.672.258-.672.665v1.294h-4.881c-2.217 0-3.628 1.254-3.628 3.213v.597c0 .474.382.855.855.855zm4.864 5.952c.407 0 .664-.257.664-.664v-1.303h4.881c2.225 0 3.628-1.254 3.628-3.213v-.597a.854.854 0 10-1.71 0v.448c0 1.004-.714 1.677-1.793 1.677h-5.006v-1.353c0-.407-.257-.664-.664-.664a.767.767 0 00-.498.182l-2.573 2.175c-.324.257-.315.68 0 .946l2.573 2.192a.807.807 0 00.498.174z"/><path id="pip-repeat-one-path" d="M22.752 12.313c.473 0 .747-.257.747-.771V8.503c0-.54-.357-.904-.888-.904-.44 0-.698.14-1.038.398l-.838.656c-.2.15-.266.299-.266.473 0 .257.19.465.498.465.133 0 .24-.042.349-.125l.614-.514h.058v2.59c0 .514.274.771.764.771zm-13.207 1.96a.84.84 0 00.863-.856v-.448c0-1.004.706-1.677 1.785-1.677h3.403v1.362c0 .407.258.664.673.664a.745.745 0 00.49-.183l2.581-2.166c.316-.266.316-.69 0-.955L16.76 7.831a.745.745 0 00-.49-.183c-.415 0-.673.258-.673.665v1.294h-3.278c-2.217 0-3.628 1.254-3.628 3.213v.597c0 .49.374.855.855.855zm4.864 5.951c.407 0 .664-.257.664-.664v-1.303h4.881c2.225 0 3.628-1.254 3.628-3.213v-.597a.838.838 0 00-.855-.855.833.833 0 00-.855.855v.448c0 1.004-.714 1.677-1.793 1.677h-5.006v-1.353c0-.407-.257-.664-.664-.664a.767.767 0 00-.498.182l-2.573 2.175c-.324.257-.315.68 0 .946l2.573 2.192a.807.807 0 00.498.174z" style="display:none"/></svg></button>
             </div>
         </div>
       `;
 
       this.pipLyricsContainer = pipDoc.getElementById('pip-lyrics-container');
-      this.pipLyricsContainer.innerHTML = ui.lyrics.innerHTML;
+      if (ui._lastLyricRowsFragment) {
+        this.pipLyricsContainer.replaceChildren(ui._lastLyricRowsFragment.cloneNode(true));
+        this.pipLyricsContainer._ytmRowsDirty = true;
+        const rowsMeta = ui._lastLyricRowsMeta || {};
+        pipDoc.body.classList.toggle('ytm-no-lyrics', !rowsMeta.hasData);
+        pipDoc.body.classList.toggle('ytm-no-timestamp', !rowsMeta.hasTimestamp);
+      } else {
+        this.pipLyricsContainer.innerHTML = ui.lyrics.innerHTML;
+      }
+      if (typeof prefetchLyricLineSweeps === 'function') {
+        // cloneNode では JS 側の語スパン情報が落ち、幅も本体と違う。
+        // PiP の文書で測り直さないとワードシンクの塗りがずれる。
+        prefetchLyricLineSweeps(
+          Array.from(this.pipLyricsContainer.querySelectorAll('.lyric-line.ytm-word-sync, .lyric-bg.ytm-bg-sync')),
+        );
+      }
       if (typeof KoreanPronunciation !== 'undefined') KoreanPronunciation.decorate(this.pipLyricsContainer);
       this.pipLyricsContainer._lastScrolledIndex = -1;
       this.pipLyricsContainer._isUserScrolling = false;
@@ -687,7 +712,44 @@ pipDoc.body.innerHTML = `
         if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) handleUserScroll(event);
       });
 
+            const clickPipYtmButton = (selectors) => {
+        for (const selector of selectors) {
+          const el = document.querySelector(selector);
+          if (!el) continue;
+          const target = el.tagName === 'BUTTON' ? el : (el.querySelector('button') || el.querySelector('tp-yt-paper-icon-button') || el);
+          target.click();
+          return true;
+        }
+        return false;
+      };
+      const refreshTransportSoon = () => {
+        setTimeout(() => PipManager.updateTransportState(), 150);
+        setTimeout(() => PipManager.updateTransportState(), 600);
+      };
       const likeBtn = pipDoc.getElementById('pip-like-btn');
+            const shuffleBtn = pipDoc.getElementById('pip-shuffle-btn');
+      shuffleBtn?.addEventListener('click', () => {
+        const done = clickPipYtmButton([
+          'ytmusic-player-bar button[aria-label*="シャッフル"]',
+          'ytmusic-player-bar button[aria-label*="Shuffle"]',
+          'ytmusic-player-bar .shuffle',
+          'ytmusic-miniplayer button[aria-label*="シャッフル"]',
+          'ytmusic-miniplayer button[aria-label*="Shuffle"]',
+        ]);
+        if (!done) PlayerBar?.controls?.shuffle?.();
+        refreshTransportSoon();
+      });
+      const repeatBtn = pipDoc.getElementById('pip-repeat-btn');
+      repeatBtn?.addEventListener('click', () => {
+        clickPipYtmButton([
+          'ytmusic-player-bar button[aria-label*="リピート"]',
+          'ytmusic-player-bar button[aria-label*="Repeat"]',
+          'ytmusic-player-bar .repeat',
+          'ytmusic-miniplayer button[aria-label*="リピート"]',
+          'ytmusic-miniplayer button[aria-label*="Repeat"]',
+        ]);
+        refreshTransportSoon();
+      });
       const prevBtn = pipDoc.getElementById('pip-prev-btn'); // ★ 追加
       const playBtn = pipDoc.getElementById('pip-play-pause-btn');
       const nextBtn = pipDoc.getElementById('pip-next-btn');
@@ -733,6 +795,7 @@ pipDoc.body.innerHTML = `
       });
 
       PipManager.updateLikeState(pipDoc);
+      PipManager.updateTransportState();
       this.syncVideoMode();
 
       const videoEl = document.querySelector('video');
@@ -917,6 +980,43 @@ pipDoc.body.innerHTML = `
       }
     },
 
+  updateTransportState() {
+    if (!this.pipWindow || typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+    const doc = this.pipWindow.document;
+    const bar = document.querySelector('ytmusic-player-bar');
+    const shuffleBtn = doc.getElementById('pip-shuffle-btn');
+    const repeatBtn = doc.getElementById('pip-repeat-btn');
+    const shuffleOn = bar
+      ? bar.hasAttribute('shuffle-on')
+      : !!document.querySelector('ytmusic-miniplayer button[aria-label*="シャッフル"][aria-pressed="true"], ytmusic-miniplayer button[aria-label*="Shuffle"][aria-pressed="true"]');
+    if (shuffleBtn) {
+      shuffleBtn.classList.toggle('is-on', shuffleOn);
+      shuffleBtn.setAttribute('aria-pressed', String(shuffleOn));
+    }
+    let mode = (bar?.getAttribute('repeat-mode') || '').trim().toUpperCase();
+    if (mode !== 'NONE' && mode !== 'ALL' && mode !== 'ONE') {
+      const btn = document.querySelector('ytmusic-player-bar button[aria-label*="リピート"], ytmusic-player-bar button[aria-label*="Repeat"], ytmusic-miniplayer button[aria-label*="リピート"], ytmusic-miniplayer button[aria-label*="Repeat"]');
+      const label = (btn?.getAttribute('aria-label') || '').trim();
+      if (/オフ|off/i.test(label)) mode = 'NONE';
+      else if (/1\s*曲|単曲|\bone\b/i.test(label)) mode = 'ONE';
+      else if (/全曲|すべて|\ball\b/i.test(label)) mode = 'ALL';
+      else mode = 'NONE';
+    }
+    if (repeatBtn) {
+      const isOn = mode !== 'NONE';
+      repeatBtn.classList.toggle('is-on', isOn);
+      repeatBtn.setAttribute('aria-pressed', String(isOn));
+      repeatBtn.setAttribute('aria-label', mode === 'ONE' ? 'Repeat one' : mode === 'ALL' ? 'Repeat all' : 'Repeat off');
+      const onePath = doc.getElementById('pip-repeat-one-path');
+      const allPath = doc.getElementById('pip-repeat-icon-path');
+      if (onePath) onePath.style.display = mode === 'ONE' ? '' : 'none';
+      if (allPath) allPath.style.display = mode === 'ONE' ? 'none' : '';
+    }
+    const playBtn = doc.getElementById('pip-play-pause-btn');
+    const vid = document.querySelector('video');
+    if (playBtn && vid) playBtn.setAttribute('aria-label', vid.paused ? 'Play' : 'Pause');
+  },
+
     updateMeta: function (title, artist) {
       if (!this.pipWindow) return;
       const pipDoc = this.pipWindow.document;
@@ -929,6 +1029,7 @@ pipDoc.body.innerHTML = `
       // ここで写すと PiP だけ1曲前のジャケットのまま次の曲まで残っていた。
       // 差し替わった時に updateArtwork が呼ばれる(lyrics-ui.js の placeArtwork)。
       this.updateLikeState(pipDoc);
+      this.updateTransportState();
     },
 
     updateArtwork: function (src) {
