@@ -3130,6 +3130,29 @@ const toLocalPlaybackTime = (rawTime) => {
   return Math.max(0, rawTime - offset);
 };
 
+// 連続再生(ギャップレス再生)では video.duration も前の曲のぶんが足された
+// 累積値になる(3分の曲の次に4分の曲が来ると 7:00)。曲内の長さは曲頭の
+// offset を引いて出す。offset が効かない(頭から掛け直された)時はそのまま。
+const effectivePlaybackOffset = (video) => {
+  const off = Number(timeOffset) || 0;
+  if (!(off > 0) || !video || !Number.isFinite(video.currentTime)) return 0;
+  return video.currentTime < off ? 0 : off;
+};
+
+const getLocalPlaybackDuration = (video) => {
+  const v = video || document.querySelector('video');
+  if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return null;
+  return Math.max(0, v.duration - effectivePlaybackOffset(v));
+};
+
+const getCurrentPlaybackDuration = () => {
+  try {
+    return getLocalPlaybackDuration(document.querySelector('video'));
+  } catch (e) {
+    return null;
+  }
+};
+
 // ── 動画モードの時刻合わせ(MV ⇔ 音源) ─────────────────────
 // 歌詞の時刻は音源(曲)の時刻。MV はイントロや途中の映像パートの分だけずれる
 // (NewJeans「Ditto」は 82 秒)。ログイン中は YTM が「音源の何秒が MV の何秒か」の
@@ -3258,7 +3281,7 @@ const getCurrentPlaybackTimeSec = () => {
   let t = toLocalPlaybackTime(v.currentTime);
   const segs = currentMovieSegments();
   if (segs) t = movieToSongTime(t, segs).time;
-  const duration = Number.isFinite(v.duration) ? v.duration : null;
+  const duration = getLocalPlaybackDuration(v);
   t = Math.max(0, t + (config.syncOffset / 1000));
   if (typeof duration === 'number' && duration > 0) {
     t = Math.min(t, duration);
@@ -3908,7 +3931,7 @@ const applyLyricEffectsSettings = () => {
       if (hadMotion) finishLyricBrowseReturn(container);
     }
   }
-  refreshCompletedLyrics(getCurrentPlaybackTimeSec(), document.querySelector('video')?.duration);
+  refreshCompletedLyrics(getCurrentPlaybackTimeSec(), getCurrentPlaybackDuration());
 };
 
 function setupScrollResumeEvents() {
@@ -5994,6 +6017,7 @@ const getCurrentRenderedLyricText = () => {
 
 globalThis.YTMImmersionDiscordLyrics = {
   getCurrentPlaybackLyricText,
+  getCurrentPlaybackDuration,
   refreshPlayback: refreshDiscordPlayback,
 };
 
@@ -6058,9 +6082,10 @@ const pickPreviewInfoFromLyrics = (rawLyrics) => {
   try {
     const v = document.querySelector('video');
     if (v && Number.isFinite(v.currentTime) && Number.isFinite(v.duration) && v.duration > 0) {
-      // 連続再生対応: 曲内ローカル時間で進捗比率を計算
+      // 連続再生対応: 曲内ローカル時間と曲内の長さで進捗比率を計算
       const localTime = toLocalPlaybackTime(v.currentTime);
-      const ratio = Math.max(0, Math.min(1, localTime / v.duration));
+      const localDuration = getLocalPlaybackDuration(v) || v.duration;
+      const ratio = Math.max(0, Math.min(1, localTime / localDuration));
       const idx = Math.max(0, Math.min(nonEmpty.length - 1, Math.round((nonEmpty.length - 1) * ratio)));
       return {
         line: String(nonEmpty[idx].text || '').trim(),
@@ -6310,10 +6335,9 @@ async function findAlternateLyricSources() {
     // 動画モードでは音源で引く(GET_LYRICS と同じ。resolveMovieLookupSong)
     const movieSong = await resolveMovieLookupSong(requestVideoId);
     const videoEl = document.querySelector('video');
+    const localDurationSec = getLocalPlaybackDuration(videoEl);
     const durationSec = (movieSong && movieSong.durationSec)
-      || ((videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0)
-        ? Math.round(videoEl.duration)
-        : null);
+      || (localDurationSec > 0 ? Math.round(localDurationSec) : null);
     const res = await safeRuntimeSendMessage({
       type: 'FIND_ALTERNATE_LYRICS',
       payload: {
@@ -8787,6 +8811,13 @@ function initLayout() {
     return;
   }
 
+  // The previous wrapper was detached or rebuilt by YTM. Tear down document
+  // listeners and the bridge host owned by the old chrome before making a new one.
+  if (ui.chrome && typeof ui.chrome.destroy === 'function') ui.chrome.destroy();
+  ui.chrome = null;
+  if (ui.amHost && typeof ui.amHost.destroy === 'function') ui.amHost.destroy();
+  ui.amHost = null;
+
   const existingWrapper = document.getElementById('ytm-custom-wrapper');
   if (existingWrapper && !ui.wrapper) {
     existingWrapper.remove();
@@ -9261,10 +9292,9 @@ async function loadLyrics(meta, options = {}) {
     // LyricsPlus はアルバム名と尺で候補を絞る。無ければ無いで動くが、
     // 同名異曲・別リリースを掴む確率がはっきり下がる。
     const videoEl = document.querySelector('video');
+    const localDurationSec = getLocalPlaybackDuration(videoEl);
     const durationSec = (movieSong && movieSong.durationSec)
-      || ((videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0)
-        ? Math.round(videoEl.duration)
-        : null);
+      || (localDurationSec > 0 ? Math.round(localDurationSec) : null);
     const payload = {
       track,
       artist,
@@ -10308,7 +10338,7 @@ function renderLyrics(data) {
       KoreanPronunciation.decorate(ui.lyrics);
     }
   }
-  refreshCompletedLyrics(getCurrentPlaybackTimeSec(), document.querySelector('video')?.duration);
+  refreshCompletedLyrics(getCurrentPlaybackTimeSec(), getCurrentPlaybackDuration());
 }
 
 const handleUpload = (e) => {
@@ -11004,7 +11034,6 @@ function startLyricRafLoop() {
           ? v.playbackRate
           : 1;
         let t = readSmoothPlaybackTime(v);
-        const duration = v.duration || 1;
 
         // 連続再生（曲が変わっても currentTime がリセットされない）対応:
         // 現在の曲が始まった video 時間(timeOffset)を引いて曲内ローカル時間にする。
@@ -11013,8 +11042,10 @@ function startLyricRafLoop() {
         t = toLocalPlaybackTime(t);
         // 動画モードで対応表がある時は、MV の時刻を音源の時刻に直す
         t = applyMovieTime(t, v);
-        // v.duration は曲ごとの長さ。ローカル時間はそれを超えないのでそのままクランプ
-        t = Math.min(Math.max(0, t + (config.syncOffset / 1000)), v.duration);
+        // duration も連続再生では累積するので、曲内の長さでクランプする
+        const localDuration = getLocalPlaybackDuration(v);
+        t = Math.max(0, t + (config.syncOffset / 1000));
+        if (localDuration > 0) t = Math.min(t, localDuration);
         // 曲が変わってすぐなのに曲の先まで進んだ時刻は前の曲のもの。曲の頭として扱う
         if (isImplausibleTrackStartTime(t, _playbackRateForMotion)) t = 0;
 
@@ -11039,7 +11070,7 @@ function startLyricRafLoop() {
             updateAnimatedCaptionStage(t);
           }
           if (!animatedCaptionData && lyricsData.length && hasTimestamp) {
-            refreshCompletedLyrics(t, v.duration);
+            refreshCompletedLyrics(t, getLocalPlaybackDuration(v));
             if (!ui.amHost || PipManager.pipWindow) updateLyricHighlight(t);
           }
         } catch (err) {
@@ -11051,9 +11082,9 @@ function startLyricRafLoop() {
 
         scheduleNextFrame();
       } else {
-        const pausedTime = v.ended ? v.duration : getCurrentPlaybackTimeSec();
+        const pausedTime = v.ended ? (getLocalPlaybackDuration(v) ?? v.duration) : getCurrentPlaybackTimeSec();
         if (ui.amHost) ui.amHost.sync(pausedTime, false, ui._amDiscontinuity || 0);
-        if (!animatedCaptionData) refreshCompletedLyrics(pausedTime, v.duration);
+        if (!animatedCaptionData) refreshCompletedLyrics(pausedTime, getLocalPlaybackDuration(v));
         // 文字の動きは合成側の時計で走っているので、明示的に止めないと
         // 一時停止中も歌詞だけ動き続ける。
         pauseAllLyricWordMotion();
@@ -11142,7 +11173,7 @@ document.addEventListener('seeked', (e) => {
     container._instantNextScroll = true;
     container._lastScrolledIndex = -1;
   }
-  refreshCompletedLyrics(getCurrentPlaybackTimeSec(), e.target.duration);
+  refreshCompletedLyrics(getCurrentPlaybackTimeSec(), getLocalPlaybackDuration(e.target));
 }, true);
 
 
@@ -12461,7 +12492,6 @@ const tick = async () => {
 
     const v = document.querySelector('video');
     const currentTime = v ? v.currentTime : 0;
-    const duration = v ? v.duration : 0;
 
 
     // timeOffset = 現在の曲が始まった video 時間（曲内ローカル時間 = currentTime - timeOffset）。

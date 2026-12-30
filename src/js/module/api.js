@@ -1315,10 +1315,12 @@ export const extractVideoIdFromUrl = (youtube_url) => {
   if (!youtube_url) return null;
   try {
     const u = new URL(youtube_url);
-    if (u.hostname === 'youtu.be') {
-      const id = u.pathname.replace('/', '');
+    if (u.hostname === 'youtu.be' || u.hostname === 'www.youtu.be') {
+      const id = u.pathname.replace(/^\/+/, '').split('/')[0];
       return id || null;
     }
+    const shorts = /^\/shorts\/([^/]+)/.exec(u.pathname || '');
+    if (shorts) return shorts[1] || null;
     const v = u.searchParams.get('v');
     return v || null;
   } catch (e) {

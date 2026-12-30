@@ -13,8 +13,16 @@ const KoreanPronunciation = (() => {
   let loaded = null;
 
   const remember = (key, reading) => {
+    cache.delete(key);
     cache.set(key, reading);
     while (cache.size > LIMIT) cache.delete(cache.keys().next().value);
+  };
+  const cacheGet = (key) => {
+    if (!cache.has(key)) return undefined;
+    const value = cache.get(key);
+    cache.delete(key);
+    cache.set(key, value);
+    return value;
   };
   const currentTarget = () => typeof config === 'undefined' ? 'ko' : (['ko', 'ja', 'en'].includes(config.uiLang) ? config.uiLang : null);
   const needsReading = (text, japanese, target) => {
@@ -90,13 +98,21 @@ const KoreanPronunciation = (() => {
     observed.set(main, observer);
   };
 
+  const pruneDetached = () => {
+    for (const sub of subtitles) if (!sub.isConnected) subtitles.delete(sub);
+    for (const [main, observer] of observed) {
+      if (!main.isConnected) {
+        observer.unobserve(main);
+        delete main._ytmReadingWrap;
+        observed.delete(main);
+      }
+    }
+  };
+
   const decorateEntries = (entries, japanese) => {
     const target = currentTarget();
     if (!enabled || !target) return;
-    for (const sub of subtitles) if (!sub.isConnected) subtitles.delete(sub);
-    for (const [main, observer] of observed) {
-      if (!main.isConnected) { observer.unobserve(main); observed.delete(main); }
-    }
+    pruneDetached();
     const pending = new Map();
     for (const [host, raw] of entries) {
       const text = String(raw || '');
@@ -112,7 +128,7 @@ const KoreanPronunciation = (() => {
       if (main) main.after(sub); else host.appendChild(sub);
       const apply = () => {
         if (!enabled || currentTarget() !== target || !sub.isConnected) return;
-        const value = cache.get(`${target}:${japanese}:${text}`);
+        const value = cacheGet(`${target}:${japanese}:${text}`);
         const reading = value?.reading || '';
         sub.textContent = '';
         sub._ytmSegments = [];
@@ -215,7 +231,16 @@ const KoreanPronunciation = (() => {
     isEnabled: () => enabled,
     setEnabled: async value => {
       enabled = !!value;
-      if (!enabled) document.querySelectorAll('.lyric-pronunciation').forEach(node => node.remove());
+      if (!enabled) {
+        for (const sub of subtitles) sub.remove();
+        subtitles.clear();
+        for (const [main, observer] of observed) {
+          observer.unobserve(main);
+          delete main._ytmReadingWrap;
+        }
+        observed.clear();
+        document.querySelectorAll('.lyric-pronunciation').forEach(node => node.remove());
+      }
       await storage.set(STORAGE_KEY, enabled);
     },
     decorate,

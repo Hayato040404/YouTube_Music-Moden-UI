@@ -37,16 +37,18 @@ const ReplayShare = (() => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     let settled = false;
+    let timer = 0;
     const done = (value) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       img.onload = null;
       img.onerror = null;
       resolve(value);
     };
     img.onload = () => done(img);
     img.onerror = () => done(null);
-    setTimeout(() => done(null), 6000);
+    timer = setTimeout(() => done(null), 6000);
     img.src = src;
   });
 
@@ -272,6 +274,8 @@ const ReplayShare = (() => {
     drawFooter(ctx, stats);
 
     const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    canvas.width = 0;
+    canvas.height = 0;
     return { blob, usedCovers: usable };
   };
 

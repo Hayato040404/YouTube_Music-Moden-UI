@@ -129,7 +129,12 @@
     const rawPosition = typeof getCurrentPlaybackSeconds === 'function'
       ? getCurrentPlaybackSeconds() : media.currentTime;
     const position = Number.isFinite(rawPosition) ? Math.max(0, Math.round(rawPosition * 1000)) : 0;
-    const duration = Number.isFinite(media.duration) ? Math.max(0, Math.round(media.duration * 1000)) : 0;
+    // 連続再生では media.duration が前の曲のぶんを含む累積値になる。
+    // lyrics-ui 側が曲内の長さを出せるので、そちらを優先する。
+    const localDuration = typeof getCurrentPlaybackDuration === 'function'
+      ? getCurrentPlaybackDuration() : media.duration;
+    const rawDuration = Number.isFinite(localDuration) ? localDuration : media.duration;
+    const duration = Number.isFinite(rawDuration) ? Math.max(0, Math.round(rawDuration * 1000)) : 0;
     let lyric = '';
     try {
       const resolver = globalThis.YTMImmersionDiscordLyrics?.getCurrentPlaybackLyricText;

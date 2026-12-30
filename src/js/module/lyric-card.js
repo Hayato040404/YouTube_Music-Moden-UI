@@ -191,14 +191,18 @@ const LyricCard = (() => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     let settled = false;
+    let timer = 0;
     const done = (value) => {
       if (settled) return;
       settled = true;
+      if (typeof clearTimeout === 'function') clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
       resolve(value);
     };
     img.onload = () => done(img);
     img.onerror = () => done(null);
-    setTimeout(() => done(null), 6000);
+    timer = setTimeout(() => done(null), 6000);
     img.src = src;
   });
 
@@ -224,10 +228,12 @@ const LyricCard = (() => {
   // 行頭に来てはいけない文字(句読点・閉じ括弧・小書き)
   const NO_LINE_START = /^[、。，．,.!?！？」』）)\]】〕〉》ー～ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ]/;
 
+  let wordSegmenter = null;
   const segmentsOf = (text) => {
     if (typeof Intl !== 'undefined' && Intl.Segmenter) {
       try {
-        return Array.from(new Intl.Segmenter('ja', { granularity: 'word' }).segment(text), s => s.segment);
+        if (!wordSegmenter) wordSegmenter = new Intl.Segmenter('ja', { granularity: 'word' });
+        return Array.from(wordSegmenter.segment(text), s => s.segment);
       } catch (e) { /* 下へ */ }
     }
     return text.split(/(\s+)/);
@@ -468,7 +474,11 @@ const LyricCard = (() => {
     ctx.fillText('YTM Immersion', W - PAD, H - PAD + 30);
     ctx.textAlign = 'left';
 
-    return new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    return new Promise(resolve => canvas.toBlob(blob => {
+      canvas.width = 0;
+      canvas.height = 0;
+      resolve(blob);
+    }, 'image/png'));
   };
 
   // ── 見せる(Daily Replay の共有画像と同じ器) ─────────────

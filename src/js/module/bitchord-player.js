@@ -4,7 +4,17 @@
  */
 const BitChordPlayer = (() => {
   let moreMenuSeq = 0;
+  const bridgeClickHandlers = new WeakMap();
   const LYRIC_FONT = "'BitChord SF Pro Display', 'DM Sans', system-ui, sans-serif";
+  const tr = (key, fallback) => {
+    try {
+      if (typeof t === 'function') {
+        const value = t(key);
+        if (value && value !== key) return value;
+      }
+    } catch {}
+    return fallback;
+  };
 
   const HIDE_FOOTER = '.lyrics-footer { visibility: hidden !important; pointer-events: none !important; }';
   const FAR_LINES =
@@ -96,11 +106,19 @@ const BitChordPlayer = (() => {
     };
 
     if (useBridge) {
+      const previousHandler = bridgeClickHandlers.get(container);
+      if (previousHandler) container.removeEventListener('ytm-am-line-click', previousHandler);
       container.addEventListener('ytm-am-line-click', onLineClick);
-      if (!container.querySelector('am-lyrics.bc-am-lyrics')) {
+      bridgeClickHandlers.set(container, onLineClick);
+      const findBridgeHost = () => {
+        const scope = container.parentElement || document;
+        return scope.querySelector('am-lyrics.bc-am-lyrics') || document.querySelector('am-lyrics.bc-am-lyrics');
+      };
+      el = findBridgeHost();
+      if (!el) {
         container.dispatchEvent(new CustomEvent('ytm-am-create', { bubbles: true }));
+        el = findBridgeHost();
       }
-      el = document.querySelector('am-lyrics.bc-am-lyrics');
     } else {
       el = document.createElement('am-lyrics');
       el.interpolate = true;
@@ -144,22 +162,27 @@ const BitChordPlayer = (() => {
     // event every frame was redundant, so playing updates are throttled to
     // ~10Hz while pauses and large jumps still go through immediately.
     const BRIDGE_SYNC_MIN_MS = 100;
+    const BRIDGE_PAUSED_SYNC_MIN_MS = 500;
     let lastBridgePushAt = -Infinity;
     let lastBridgePushMs = Number.NaN;
+    let lastBridgePushPaused = null;
     const pushSync = (ms, paused) => {
       if (useBridge) {
         const now = performance.now();
         if (!paused) {
           if (now - lastBridgePushAt < BRIDGE_SYNC_MIN_MS && Math.abs(ms - lastBridgePushMs) <= 250) return;
+        } else if (lastBridgePushPaused === true && ms === lastBridgePushMs && now - lastBridgePushAt < BRIDGE_PAUSED_SYNC_MIN_MS) {
+          return;
         }
         lastBridgePushAt = now;
         lastBridgePushMs = ms;
+        lastBridgePushPaused = !!paused;
         container.dispatchEvent(
           new CustomEvent('ytm-am-sync', { detail: JSON.stringify({ ms, paused }) })
         );
       } else if (el) {
         el.currentTime = ms;
-        if (paused) el.paused = true;
+        el.paused = !!paused;
       }
     };
 
@@ -200,10 +223,16 @@ const BitChordPlayer = (() => {
       resetClock(startSec = 0) {
         clock = new LyricClock(Math.max(0, startSec * 1000));
         lastPaused = true;
+        lastBridgePushAt = -Infinity;
+        lastBridgePushMs = Number.NaN;
+        lastBridgePushPaused = null;
       },
       destroy() {
         if (useBridge) {
-          container.removeEventListener('ytm-am-line-click', onLineClick);
+          if (bridgeClickHandlers.get(container) === onLineClick) {
+            container.removeEventListener('ytm-am-line-click', onLineClick);
+            bridgeClickHandlers.delete(container);
+          }
           container.dispatchEvent(new CustomEvent('ytm-am-destroy', { bubbles: true }));
         } else if (el) {
           el.removeEventListener('line-click', onLineClick);
@@ -243,11 +272,17 @@ const BitChordPlayer = (() => {
     let rafId = 0;
 
     // YTM の連続再生では曲が変わっても video.currentTime が 0 に戻らず、
-    // そのまま進み続けることがある。歌詞側と同じ「この曲が始まった video
-    // 時刻」を引いてバーも曲内の時刻で出す(duration は曲ごとの長さのまま)。
+    // そのまま進み続けることがある。さらに duration も前の曲のぶんが足された
+    // 累積値になる(3分の曲の次に4分の曲が来ると 7:00)。歌詞側と同じ
+    // 「この曲が始まった video 時刻」を引いて、経過時間と曲の長さの両方を
+    // 曲内の値にする。
     const playbackOffset = (v) => {
       const wanted = Number(typeof getPlaybackOffset === 'function' ? getPlaybackOffset() : 0) || 0;
       return (v && wanted > 0 && v.currentTime < wanted) ? 0 : wanted;
+    };
+    const localDuration = (v) => {
+      if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return 0;
+      return Math.max(0, v.duration - playbackOffset(v));
     };
 
     wrapper.setAttribute('data-full-screen', '');
@@ -256,7 +291,7 @@ const BitChordPlayer = (() => {
     // ---- Corner buttons ---------------------------------------------------
     const closeBtn = createEl('button', 'bc-corner bc-corner-tl', ICONS.close(20));
     closeBtn.type = 'button';
-    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.setAttribute('aria-label', tr('bc_close', 'Close'));
     closeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       onClose?.();
@@ -264,7 +299,8 @@ const BitChordPlayer = (() => {
 
     const fsBtn = createEl('button', 'bc-corner bc-corner-tr', ICONS.maximize(18));
     fsBtn.type = 'button';
-    fsBtn.setAttribute('aria-label', 'Enter full screen');
+    const fsLabel = (active) => (active ? tr('bc_fullscreen_exit', 'Exit full screen') : tr('bc_fullscreen_enter', 'Enter full screen'));
+    fsBtn.setAttribute('aria-label', fsLabel(false));
     if (!document.fullscreenEnabled) fsBtn.style.display = 'none';
     let lastFsActive = null;
     const syncFsIcon = () => {
@@ -272,7 +308,7 @@ const BitChordPlayer = (() => {
       if (active === lastFsActive) return;
       lastFsActive = active;
       fsBtn.innerHTML = active ? ICONS.minimize(18) : ICONS.maximize(18);
-      fsBtn.setAttribute('aria-label', active ? 'Exit full screen' : 'Enter full screen');
+      fsBtn.setAttribute('aria-label', fsLabel(active));
     };
     fsBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -287,14 +323,14 @@ const BitChordPlayer = (() => {
 
     const lyricsToggleBtn = createEl('button', 'bc-corner bc-corner-bl', ICONS.lyricsActive(18));
     lyricsToggleBtn.type = 'button';
-    lyricsToggleBtn.setAttribute('aria-label', 'Lyrics');
+    lyricsToggleBtn.setAttribute('aria-label', tr('bc_lyrics', 'Lyrics'));
     lyricsToggleBtn.setAttribute('aria-pressed', 'true');
 
     // Bottom-right: Up Next + VolumeControl
     const brGroup = createEl('div', 'bc-corner-br');
     const upNextBtn = createEl('button', 'bc-chrome-btn bc-fade-for-volume', ICONS.upNext(18));
     upNextBtn.type = 'button';
-    upNextBtn.setAttribute('aria-label', 'Up Next');
+    upNextBtn.setAttribute('aria-label', tr('bc_up_next', 'Up Next'));
     upNextBtn.setAttribute('aria-pressed', 'false');
 
     const volWrap = createEl('span', 'bc-volume-wrap');
@@ -304,12 +340,12 @@ const BitChordPlayer = (() => {
     volSlider.min = '0';
     volSlider.max = '1';
     volSlider.step = '0.01';
-    volSlider.setAttribute('aria-label', 'Volume');
+    volSlider.setAttribute('aria-label', tr('fb_volume', 'Volume'));
     volSlider.tabIndex = -1;
 
     const volBtn = createEl('button', 'bc-chrome-btn', ICONS.volume(1, 18));
     volBtn.type = 'button';
-    volBtn.setAttribute('aria-label', 'Mute');
+    volBtn.setAttribute('aria-label', tr('fb_mute', 'Mute'));
     volWrap.append(volSlider, volBtn);
     brGroup.append(upNextBtn, volWrap);
 
@@ -347,6 +383,7 @@ const BitChordPlayer = (() => {
       if (muted !== lastVolumeMuted) {
         lastVolumeMuted = muted;
         volBtn.setAttribute('aria-pressed', String(muted));
+        volBtn.setAttribute('aria-label', muted ? tr('fb_unmute', 'Unmute') : tr('fb_mute', 'Mute'));
       }
     };
 
@@ -395,7 +432,7 @@ const BitChordPlayer = (() => {
     const metaActions = createEl('div', 'bc-meta-actions');
     const likeBtn = createEl('button', 'bc-action-circle', ICONS.star(18));
     likeBtn.type = 'button';
-    likeBtn.setAttribute('aria-label', 'Favorite');
+    likeBtn.setAttribute('aria-label', tr('bc_favorite', 'Favorite'));
     likeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       // PlayerBar は新しいバー(like-button-view-model)も含めて、いま使って
@@ -410,11 +447,12 @@ const BitChordPlayer = (() => {
 
     const moreBtn = createEl('button', 'bc-action-circle', ICONS.more(16));
     moreBtn.type = 'button';
-    moreBtn.setAttribute('aria-label', 'More');
+    moreBtn.setAttribute('aria-label', tr('bc_more', 'More'));
     moreBtn.setAttribute('aria-haspopup', 'menu');
     moreBtn.setAttribute('aria-expanded', 'false');
 
     const moreMenu = createEl('div', 'bc-popover-menu');
+    moreMenu.setAttribute('role', 'menu');
     moreMenu.hidden = true;
     moreMenuSeq += 1;
     moreMenu.id = `bc-more-menu-${moreMenuSeq}`;
@@ -426,6 +464,7 @@ const BitChordPlayer = (() => {
     const addMenuItem = (label, fn) => {
       const item = createEl('button', 'bc-popover-item');
       item.type = 'button';
+      item.setAttribute('role', 'menuitem');
       item.textContent = label;
       item.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -435,11 +474,11 @@ const BitChordPlayer = (() => {
       moreMenu.appendChild(item);
       return item;
     };
-    const cardItem = addMenuItem('Lyric Card', () => onOpenLyricsCard?.());
-    const switchItem = addMenuItem('Switch Version', () => onOpenSwitchVersion?.(moreBtn));
-    const summaryItem = addMenuItem('Track Summary', () => onOpenSummary?.());
-    const replayItem = addMenuItem('Daily Replay', () => onOpenReplay?.());
-    addMenuItem('Settings', () => onOpenSettings?.());
+    const cardItem = addMenuItem(tr('bc_lyric_card', 'Lyric Card'), () => onOpenLyricsCard?.());
+    const switchItem = addMenuItem(tr('bc_switch_version', 'Switch Version'), () => onOpenSwitchVersion?.(moreBtn));
+    const summaryItem = addMenuItem(tr('bc_track_summary', 'Track Summary'), () => onOpenSummary?.());
+    const replayItem = addMenuItem(tr('btn_replay', 'Daily Replay'), () => onOpenReplay?.());
+    addMenuItem(tr('settings_title', 'Settings'), () => onOpenSettings?.());
 
     moreBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -451,12 +490,40 @@ const BitChordPlayer = (() => {
       }
     };
     document.addEventListener('click', onDocumentClick);
+    const getMenuItems = () =>
+      Array.from(moreMenu.querySelectorAll('.bc-popover-item:not([hidden])'));
     const onMoreMenuKeydown = (e) => {
       if (e.key === 'Escape' && !moreMenu.hidden) {
         e.preventDefault();
         e.stopPropagation();
         setMoreMenuOpen(false);
         moreBtn.focus();
+        return;
+      }
+      const items = getMenuItems();
+      if (!moreMenu.hidden) {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+          if (!items.length) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const current = items.indexOf(document.activeElement);
+          let nextIndex;
+          if (e.key === 'Home') nextIndex = 0;
+          else if (e.key === 'End') nextIndex = items.length - 1;
+          else if (current === -1) nextIndex = e.key === 'ArrowDown' ? 0 : items.length - 1;
+          else nextIndex = (current + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+          items[nextIndex].focus();
+        } else if (e.key === 'Tab') {
+          setMoreMenuOpen(false);
+        }
+        return;
+      }
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && e.target === moreBtn) {
+        if (!items.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setMoreMenuOpen(true);
+        (e.key === 'ArrowDown' ? items[0] : items[items.length - 1]).focus();
       }
     };
     metaActions.addEventListener('keydown', onMoreMenuKeydown);
@@ -468,7 +535,7 @@ const BitChordPlayer = (() => {
     const hitArea = createEl('div', 'bc-scrubber-hit');
     hitArea.setAttribute('role', 'slider');
     hitArea.tabIndex = 0;
-    hitArea.setAttribute('aria-label', 'Seek');
+    hitArea.setAttribute('aria-label', tr('fb_seek', 'Seek'));
     hitArea.setAttribute('aria-valuemin', '0');
     hitArea.setAttribute('aria-valuemax', '100');
     hitArea.setAttribute('aria-valuenow', '0');
@@ -503,10 +570,10 @@ const BitChordPlayer = (() => {
     const seekToFraction = (frac) => {
       const v = document.querySelector('video');
       if (v && Number.isFinite(v.duration) && v.duration > 0) {
-        // duration は曲ごとの長さ(currentTime だけが連続再生で進み続ける)。
-        // 曲内の位置へ直してから、この曲が始まった video 時刻を足す。
+        // duration も連続再生では累積するので、曲内の長さへ直してから
+        // この曲が始まった video 時刻を足す。
         const off = playbackOffset(v);
-        const dur = Math.max(0, v.duration);
+        const dur = localDuration(v);
         if (dur > 0) v.currentTime = Math.min(dur, Math.max(0, frac * dur)) + off;
       }
     };
@@ -522,8 +589,9 @@ const BitChordPlayer = (() => {
     hitArea.addEventListener('keydown', (e) => {
       const v = document.querySelector('video');
       if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
-      const dur = v.duration;
       const off = playbackOffset(v);
+      const dur = localDuration(v);
+      if (!(dur > 0)) return;
       const local = Math.min(dur, Math.max(0, v.currentTime - off));
       const step = e.shiftKey ? 1 : 5;
       let next = null;
@@ -610,7 +678,7 @@ const BitChordPlayer = (() => {
     const transport = createEl('div', 'bc-transport');
     const shuffleBtn = createEl('button', 'bc-transport-btn bc-transport-toggle', ICONS.shuffle(30));
     shuffleBtn.type = 'button';
-    shuffleBtn.setAttribute('aria-label', 'Shuffle');
+    shuffleBtn.setAttribute('aria-label', tr('fb_shuffle', 'Shuffle'));
     shuffleBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       const clicked = clickYtmInnerButton([
@@ -626,7 +694,7 @@ const BitChordPlayer = (() => {
 
     const prevBtn = createEl('button', 'bc-transport-btn bc-transport-skip', ICONS.backward(40));
     prevBtn.type = 'button';
-    prevBtn.setAttribute('aria-label', 'Previous');
+    prevBtn.setAttribute('aria-label', tr('fb_prev', 'Previous'));
     prevBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       const clicked = clickYtmInnerButton([
@@ -642,7 +710,7 @@ const BitChordPlayer = (() => {
 
     const playBtn = createEl('button', 'bc-transport-btn bc-transport-play', ICONS.play(48));
     playBtn.type = 'button';
-    playBtn.setAttribute('aria-label', 'Play');
+    playBtn.setAttribute('aria-label', tr('fb_play', 'Play'));
     playBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       PlayerBar?.controls?.togglePlay?.();
@@ -650,7 +718,7 @@ const BitChordPlayer = (() => {
 
     const nextBtn = createEl('button', 'bc-transport-btn bc-transport-skip', ICONS.forward(40));
     nextBtn.type = 'button';
-    nextBtn.setAttribute('aria-label', 'Next');
+    nextBtn.setAttribute('aria-label', tr('fb_next', 'Next'));
     nextBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       const clicked = clickYtmInnerButton([
@@ -666,7 +734,7 @@ const BitChordPlayer = (() => {
 
     const repeatBtn = createEl('button', 'bc-transport-btn bc-transport-toggle', ICONS.repeat(30));
     repeatBtn.type = 'button';
-    repeatBtn.setAttribute('aria-label', 'Repeat');
+    repeatBtn.setAttribute('aria-label', tr('bc_repeat', 'Repeat'));
     repeatBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       // リピートにはキーボードショートカットが無いため、中身のボタンを押すだけ。
@@ -691,7 +759,7 @@ const BitChordPlayer = (() => {
     sourceBtn.type = 'button';
     sourceBtn.setAttribute('aria-haspopup', 'menu');
     const sourceLabel = createEl('span', 'bc-provider-label');
-    sourceLabel.textContent = 'Lyrics';
+    sourceLabel.textContent = tr('bc_lyrics', 'Lyrics');
     const chevron = createEl('span', 'bc-provider-chevron', ICONS.chevronDown(14));
     sourceBtn.append(sourceLabel, chevron);
     sourceBtn.addEventListener('click', (e) => {
@@ -702,8 +770,8 @@ const BitChordPlayer = (() => {
     const pickerActions = createEl('div', 'bc-provider-actions');
     const uploadBtn = createEl('button', 'bc-picker-icon-btn', ICONS.upload(16));
     uploadBtn.type = 'button';
-    uploadBtn.setAttribute('aria-label', 'Upload lyrics');
-    uploadBtn.title = 'Upload lyrics';
+    uploadBtn.setAttribute('aria-label', tr('bc_upload_lyrics', 'Upload lyrics'));
+    uploadBtn.title = tr('bc_upload_lyrics', 'Upload lyrics');
     uploadBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       onUploadLyrics?.();
@@ -711,8 +779,8 @@ const BitChordPlayer = (() => {
 
     const pipBtn = createEl('button', 'bc-picker-icon-btn', ICONS.pip(16));
     pipBtn.type = 'button';
-    pipBtn.setAttribute('aria-label', 'Lyrics in Picture-in-Picture');
-    pipBtn.title = 'Lyrics in Picture-in-Picture';
+    pipBtn.setAttribute('aria-label', tr('bc_pip_lyrics', 'Lyrics in Picture-in-Picture'));
+    pipBtn.title = tr('bc_pip_lyrics', 'Lyrics in Picture-in-Picture');
     pipBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       onTogglePip?.();
@@ -720,8 +788,8 @@ const BitChordPlayer = (() => {
 
     const settingsBtn = createEl('button', 'bc-picker-icon-btn', ICONS.settings(16));
     settingsBtn.type = 'button';
-    settingsBtn.setAttribute('aria-label', 'Lyric settings');
-    settingsBtn.title = 'Lyric settings';
+    settingsBtn.setAttribute('aria-label', tr('bc_lyric_settings', 'Lyric settings'));
+    settingsBtn.title = tr('bc_lyric_settings', 'Lyric settings');
     settingsBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       onOpenSettings?.();
@@ -732,11 +800,11 @@ const BitChordPlayer = (() => {
 
     // ---- Up Next Panel ----------------------------------------------------
     const upNextPanel = createEl('section', 'bc-upnext-panel');
-    upNextPanel.setAttribute('aria-label', 'Up Next');
+    upNextPanel.setAttribute('aria-label', tr('bc_up_next', 'Up Next'));
     upNextPanel.hidden = true;
     const upNextHeader = createEl('div', 'bc-upnext-header');
     const upNextTitle = createEl('h2', 'bc-upnext-title');
-    upNextTitle.textContent = 'Up Next';
+    upNextTitle.textContent = tr('bc_up_next', 'Up Next');
     upNextHeader.appendChild(upNextTitle);
     const upNextList = createEl('div', 'bc-upnext-list');
     upNextPanel.append(upNextHeader, upNextList);
@@ -777,6 +845,7 @@ const BitChordPlayer = (() => {
     let lastElapsedText = '';
     let lastRemainingText = '';
     let lastScrubberPercent = -1;
+    let lastScrubberValueText = '';
     let cachedVideo = null;
     const findVideo = () => {
       if (cachedVideo && cachedVideo.isConnected) return cachedVideo;
@@ -789,16 +858,14 @@ const BitChordPlayer = (() => {
       if (isPlaying !== lastPlaying) {
         lastPlaying = isPlaying;
         playBtn.innerHTML = isPlaying ? ICONS.pause(48) : ICONS.play(48);
-        playBtn.setAttribute('aria-label', isPlaying ? 'Pause' : 'Play');
+        playBtn.setAttribute('aria-label', isPlaying ? tr('fb_pause', 'Pause') : tr('fb_play', 'Play'));
         wrapper.toggleAttribute('data-paused', !isPlaying);
       }
 
       if (v) {
         const off = playbackOffset(v);
-        // duration は曲ごとの長さ。連続再生で cumulative になるのは currentTime の側。
-        const duration = Number.isFinite(v.duration) && v.duration > 0
-          ? v.duration
-          : 0;
+        // 連続再生では duration も累積する。曲頭の offset を引いた曲内の長さを使う。
+        const duration = localDuration(v);
         const rawTime = draggingFraction !== null
           ? draggingFraction * duration
           : Math.max(0, v.currentTime - off);
@@ -808,6 +875,7 @@ const BitChordPlayer = (() => {
         if (progressStr !== lastProgress) {
           lastProgress = progressStr;
           barFill.style.setProperty('--progress', progressStr);
+          trackBg.style.setProperty('--progress', progressStr);
         }
         const scrubberPercent = Math.round(progress * 100);
         if (scrubberPercent !== lastScrubberPercent) {
@@ -818,6 +886,11 @@ const BitChordPlayer = (() => {
         if (elapsedText !== lastElapsedText) {
           lastElapsedText = elapsedText;
           elapsedEl.textContent = elapsedText;
+        }
+        const valueText = `${elapsedText} / ${formatClock(duration)}`;
+        if (valueText !== lastScrubberValueText) {
+          lastScrubberValueText = valueText;
+          hitArea.setAttribute('aria-valuetext', valueText);
         }
         const remainingText = `-${formatClock(Math.max(0, duration - time))}`;
         if (remainingText !== lastRemainingText) {
@@ -872,7 +945,7 @@ const BitChordPlayer = (() => {
 
     return {
       setSourceLabel(text) {
-        sourceLabel.textContent = text || 'Lyrics';
+        sourceLabel.textContent = text || tr('bc_lyrics', 'Lyrics');
       },
       setPanel,
       getPanel: () => panel,
@@ -885,6 +958,8 @@ const BitChordPlayer = (() => {
       },
       destroy() {
         if (rafId) cancelAnimationFrame(rafId);
+        rafId = 0;
+        cachedVideo = null;
         document.removeEventListener('fullscreenchange', syncFsIcon);
         document.removeEventListener('click', onDocumentClick);
         metaActions.removeEventListener('keydown', onMoreMenuKeydown);

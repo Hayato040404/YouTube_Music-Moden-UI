@@ -7238,7 +7238,7 @@ body.ytm-custom-layout #ytm-fluid-bg.ytm-mesh-fallback::after {
 
 /* FullScreenPlayer root & tokens */
 body.ytm-custom-layout #ytm-custom-wrapper[data-full-screen] {
-  --bc-font: "DM Sans", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --bc-font: "BitChord SF Pro Display", "DM Sans", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --systemPrimary: #ffffffeb;
   --systemSecondary: #ffffffa3;
   --systemTertiary: #ffffff66;
@@ -7499,6 +7499,11 @@ body.ytm-custom-layout #ytm-custom-wrapper[data-full-screen][data-panel="none"] 
   font: 400 13px / 18px var(--bc-font);
   text-align: left;
   cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.bc-popover-item[hidden] {
+  display: none !important;
 }
 
 .bc-popover-item:hover {
@@ -7545,7 +7550,7 @@ body.ytm-custom-layout #ytm-custom-wrapper[data-full-screen][data-panel="none"] 
   position: relative;
   height: 4px;
   flex: 1;
-  overflow: hidden;
+  overflow: visible;
   border-radius: 999px;
   background: var(--systemQuaternary);
   transition: height 120ms ease-in;
@@ -7561,10 +7566,35 @@ body.ytm-custom-layout #ytm-custom-wrapper[data-full-screen][data-panel="none"] 
   position: relative;
   width: 100%;
   height: 100%;
+  border-radius: 999px;
   transform-origin: left;
   transform: scaleX(var(--progress, 0));
   background: var(--systemSecondary);
   transition: background-color 120ms ease-in;
+}
+
+.bc-scrubber-track::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: calc(var(--progress, 0) * 100%);
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  border-radius: 50%;
+  background: var(--systemPrimary);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-50%) scale(0.6);
+  transition: opacity 120ms ease-in, transform 120ms ease-in;
+}
+
+.bc-scrubber-hit:hover .bc-scrubber-track::after,
+.bc-scrubber-hit:focus-visible .bc-scrubber-track::after,
+.bc-scrubber[data-dragging] .bc-scrubber-track::after {
+  opacity: 1;
+  transform: translateY(-50%) scale(1);
 }
 
 .bc-scrubber-hit:hover .bc-scrubber-fill,
@@ -7611,6 +7641,7 @@ body.ytm-custom-layout #ytm-custom-wrapper[data-full-screen][data-panel="none"] 
 }
 
 .bc-transport-toggle {
+  position: relative;
   width: 36px;
   height: 36px;
   color: var(--systemTertiary);
@@ -7618,6 +7649,19 @@ body.ytm-custom-layout #ytm-custom-wrapper[data-full-screen][data-panel="none"] 
 
 .bc-transport-toggle[aria-pressed="true"] {
   color: var(--systemPrimary);
+}
+
+.bc-transport-toggle[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.9;
 }
 
 .bc-transport-skip {
@@ -7819,9 +7863,11 @@ am-lyrics.bc-am-lyrics {
     transform: none;
   }
   .bc-scrubber-track,
+  .bc-scrubber-track::after,
   .bc-scrubber-fill,
   .bc-provider-picker,
-  .bc-transport-btn {
+  .bc-transport-btn,
+  .bc-popover-item {
     transition: none;
   }
 }
@@ -7859,6 +7905,21 @@ am-lyrics.bc-am-lyrics {
   min-height: 0;
   overflow-y: auto;
   padding-bottom: 64px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+
+.bc-upnext-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.bc-upnext-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.bc-upnext-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
 }
 
 .bc-upnext-list .queue-item {

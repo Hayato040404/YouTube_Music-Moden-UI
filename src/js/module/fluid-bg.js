@@ -14,6 +14,7 @@ const FluidBg = (() => {
   const TEX = 64;
   const SMALL_WIDTH = 64;
   const SMALL_HEIGHT = 40;
+  const MAX_WEBGL_SIDE = 640;
   const CELL_COUNT = GRID * GRID;
   const FALLBACK = Array.from({ length: CELL_COUNT }, () => [52, 52, 56]);
 
@@ -97,6 +98,7 @@ void main() {
 
   let rafId = 0;
   let waitTimer = 0;
+  let redrawRaf = 0;
   let lastNow = 0;
   let drawnAt = -Infinity;
   let wanted = false;
@@ -155,13 +157,32 @@ void main() {
     };
     const vertex = compile(gl.VERTEX_SHADER, VERTEX);
     const fragment = compile(gl.FRAGMENT_SHADER, FRAGMENT);
-    if (!vertex || !fragment) return null;
+    if (!vertex || !fragment) {
+      if (vertex) gl.deleteShader(vertex);
+      if (fragment) gl.deleteShader(fragment);
+      return null;
+    }
     const program = gl.createProgram();
-    if (!program) return null;
+    if (!program) {
+      gl.deleteShader(vertex);
+      gl.deleteShader(fragment);
+      return null;
+    }
     gl.attachShader(program, vertex);
     gl.attachShader(program, fragment);
     gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null;
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      gl.deleteProgram(program);
+      gl.deleteShader(vertex);
+      gl.deleteShader(fragment);
+      return null;
+    }
+    // Linked programs keep their own compiled binaries; detach and delete the
+    // shader objects immediately so the driver can free source memory.
+    gl.detachShader(program, vertex);
+    gl.detachShader(program, fragment);
+    gl.deleteShader(vertex);
+    gl.deleteShader(fragment);
     gl.useProgram(program);
 
     const buffer = gl.createBuffer();
@@ -171,7 +192,8 @@ void main() {
     gl.enableVertexAttribArray(pos);
     gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
 
-    const at = (name) => gl.getUniformLocation(program, name);
+    const at = (name) => gl.getUniformLocation(program, name)
+      || gl.getUniformLocation(program, `${name}[0]`);
     const [uRes, uBase, uCol, uBlob, uFrame] = ['uRes', 'uBase', 'uCol', 'uBlob', 'uFrame'].map(at);
     const baseLinear = new Float32Array(3);
     const colLinear = new Float32Array(CELL_COUNT * 3);
@@ -183,9 +205,13 @@ void main() {
 
     const syncSize = () => {
       sizeValid = true;
-      const scale = Math.min(window.devicePixelRatio || 1, 1);
-      width = Math.max(1, Math.round((el.clientWidth || window.innerWidth) * scale));
-      height = Math.max(1, Math.round((el.clientHeight || window.innerHeight) * scale));
+      const rawW = Math.max(1, el.clientWidth || window.innerWidth);
+      const rawH = Math.max(1, el.clientHeight || window.innerHeight);
+      // 4x4 soft Gaussian blobs are low-frequency; capping the backing buffer
+      // cuts GPU/VRAM memory dramatically while CSS bilinear scaling looks identical.
+      const scale = Math.min(1, MAX_WEBGL_SIDE / Math.max(rawW, rawH));
+      width = Math.max(1, Math.round(rawW * scale));
+      height = Math.max(1, Math.round(rawH * scale));
       if (el.width !== width || el.height !== height) {
         el.width = width;
         el.height = height;
@@ -229,8 +255,6 @@ void main() {
       dispose() {
         gl.deleteBuffer(buffer);
         gl.deleteProgram(program);
-        gl.deleteShader(vertex);
-        gl.deleteShader(fragment);
       },
     };
   };
@@ -312,9 +336,11 @@ void main() {
         renderer?.dispose();
         renderer = null;
         fallback = true;
+        drawnAt = -Infinity;
         canvas.remove();
         canvas = null;
         if (shown && activeHost) init(activeHost);
+        if (shown && renderer) start();
       });
       host.prepend(canvas);
       return true;
@@ -394,13 +420,18 @@ void main() {
     rafId = 0;
     clearTimeout(waitTimer);
     waitTimer = 0;
+    if (redrawRaf) cancelAnimationFrame(redrawRaf);
+    redrawRaf = 0;
     lastNow = 0;
   };
 
   const redraw = () => {
-    if (!renderer || !shown) return;
+    if (!renderer || !shown || redrawRaf) return;
     renderer.invalidateSize?.();
-    requestAnimationFrame((now) => drawOnce(now));
+    redrawRaf = requestAnimationFrame((now) => {
+      redrawRaf = 0;
+      if (renderer && shown) drawOnce(now);
+    });
   };
   window.addEventListener('resize', redraw);
 

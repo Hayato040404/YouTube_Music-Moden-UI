@@ -63,6 +63,9 @@
   // need a 60fps clock. Poll those at a low rate instead of every frame.
   const DETAIL_CHECK_MS = 250;
   const HIDDEN_POLL_MS = 250;
+  // Layout queries force the browser to flush layout; hidden hosts already
+  // skip them, and visible ones only need a fresh rect when layout can change.
+  const RECT_REFRESH_MS = 250;
   let cachedVideo = null;
   const findVideo = () => {
     if (cachedVideo && cachedVideo.isConnected) return cachedVideo;
@@ -158,10 +161,18 @@
     if (!container.isConnected) {
       host.detailVisible = false;
       host.detailCheckedAt = -Infinity;
+      host.rect = null;
+      host.rectAt = -Infinity;
       setHostDisplay(host, 'none');
       return false;
     }
-    const rect = container.getBoundingClientRect();
+    let rect = host.rect;
+    if (!rect || now - host.rectAt >= RECT_REFRESH_MS) {
+      rect = container.getBoundingClientRect();
+      host.rect = rect;
+      host.rectAt = now;
+      host.detailCheckedAt = -Infinity;
+    }
     if (!(rect.width > 0 && rect.height > 0)) {
       host.detailVisible = false;
       host.detailCheckedAt = -Infinity;
@@ -205,7 +216,11 @@
   const tick = () => {
     const now = performance.now();
     try {
-      for (const host of hostList) {
+      for (const host of hostList.slice()) {
+        if (!host.container.isConnected || !host.el.isConnected) {
+          destroyHost(host.container);
+          continue;
+        }
         if (host.hidden) {
           if (now < host.hiddenCheckAt) continue;
           host.hiddenCheckAt = now + HIDDEN_POLL_MS;
@@ -256,6 +271,8 @@
     for (const host of hostList) {
       host.hiddenCheckAt = 0;
       host.detailCheckedAt = -Infinity;
+      host.rect = null;
+      host.rectAt = -Infinity;
     }
     startTick();
   };
@@ -322,6 +339,9 @@
       styleHeight: '',
       detailVisible: true,
       detailCheckedAt: -Infinity,
+      rect: null,
+      rectAt: -Infinity,
+      resizeObserver: null,
       hidden: false,
       hiddenCheckAt: 0,
       wasHidden: false,
@@ -349,7 +369,7 @@
         // the carrier offset can be learned exactly here. Without this the
         // paused clock can land 1-2 ms before the clicked line's begin and
         // am-lyrics then shows no active line at all.
-        const media = document.querySelector('video');
+        const media = findVideo();
         if (media && Number.isFinite(media.currentTime)) {
           host.offsetMs = timestamp - media.currentTime * 1000;
           host.targetOffsetMs = host.offsetMs;
@@ -367,9 +387,25 @@
     hostList.push(host);
     if (!bodyObserver && document.body) {
       try {
-        bodyObserver = new MutationObserver(wakeHosts);
-        bodyObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
-      } catch (_) { /* observer is only a wake-up hint */ }
+        const observer = new MutationObserver(wakeHosts);
+        observer.observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
+        bodyObserver = observer;
+      } catch (_) {
+        bodyObserver = null; /* observer is only a wake-up hint */
+      }
+    }
+    if (typeof ResizeObserver !== 'undefined') {
+      try {
+        const resizeObserver = new ResizeObserver(() => {
+          host.rect = null;
+          host.rectAt = -Infinity;
+          host.detailCheckedAt = -Infinity;
+          host.hiddenCheckAt = 0;
+          startTick();
+        });
+        resizeObserver.observe(container);
+        host.resizeObserver = resizeObserver;
+      } catch (_) { /* resize observer is only a wake-up hint */ }
     }
     startTick();
     positionHost(host);
@@ -383,8 +419,19 @@
     hosts.delete(container);
     const index = hostList.indexOf(host);
     if (index >= 0) hostList.splice(index, 1);
+    if (host.resizeObserver) {
+      try { host.resizeObserver.disconnect(); } catch (_) {}
+      host.resizeObserver = null;
+    }
     host.el.remove();
+    host.video = null;
+    host.ttml = null;
+    host.rect = null;
     if (!hostList.length) {
+      if (bodyObserver) {
+        try { bodyObserver.disconnect(); } catch (_) {}
+        bodyObserver = null;
+      }
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;

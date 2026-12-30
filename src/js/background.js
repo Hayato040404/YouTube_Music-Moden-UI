@@ -632,14 +632,24 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
         if (!candidate) return;
         offeredProviderCandidates.add(providerId);
         try {
-          chrome.tabs.sendMessage(tabId, {
+          const sent = chrome.tabs.sendMessage(tabId, {
             type: 'LYRICS_META_UPDATE',
             payload: {
               video_id: resolvedVideoId || null,
               mergeCandidates: [candidate],
             },
           });
+          // MV3 の sendMessage は受信側が居ないと reject する。投げっぱなしに
+          // すると未処理の rejection になるうえ、届かなかった候補を
+          // 「提示済み」のままにして二度と送れなくなる。
+          if (sent && typeof sent.catch === 'function') {
+            sent.catch((e) => {
+              offeredProviderCandidates.delete(providerId);
+              YTMLog.debug('[BG] Provider candidate offer skipped:', e);
+            });
+          }
         } catch (e) {
+          offeredProviderCandidates.delete(providerId);
           YTMLog.debug('[BG] Provider candidate offer skipped:', e);
         }
       };

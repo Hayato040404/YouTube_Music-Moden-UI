@@ -795,9 +795,14 @@
 
     if (src && hasText && !runOpts.isWarm) {
       // 時刻なしで確定させず、裏で同期版を探し続ける
+      upgradePending.add(videoId);
       void deepSearchTimed(videoId, src, Date.now() + RESOLVE_BUDGET_MS)
         .then(timed => { if (timed) publishUpgrade(videoId, toPayload(timed)); })
-        .catch(() => { });
+        .catch(() => { })
+        .finally(() => {
+          upgradePending.delete(videoId);
+          upgradeWaiters.delete(videoId);
+        });
     }
 
     if (src && !hasText) {
@@ -879,6 +884,8 @@
   // 聴き続けたぶんだけ増えるので、上限は控えめにする。
   const LYRICS_CACHE_LIMIT = 60;
   const lyricsCache = new Map();
+  const lyricsInFlight = new Set();
+  const upgradePending = new Set();
   const upgradeWaiters = new Map();
 
   // ── キュー ────────────────────────────────────────────────
@@ -960,22 +967,30 @@
 
   const fetchYtmLyricsCached = (videoId, opts = {}) => {
     if (!videoId) return Promise.resolve(null);
-    if (typeof opts.onUpgrade === 'function') {
-      if (!upgradeWaiters.has(videoId)) upgradeWaiters.set(videoId, new Set());
-      upgradeWaiters.get(videoId).add(opts.onUpgrade);
-    }
+    const registerWaiter = () => {
+      if (typeof opts.onUpgrade === 'function') {
+        if (!upgradeWaiters.has(videoId)) upgradeWaiters.set(videoId, new Set());
+        upgradeWaiters.get(videoId).add(opts.onUpgrade);
+      }
+    };
     if (lyricsCache.has(videoId)) {
       // 使ったものを新しい側へ回す。よく戻る曲が古い扱いで落ちないように。
       const hit = lyricsCache.get(videoId);
       lyricsCache.delete(videoId);
       lyricsCache.set(videoId, hit);
+      if (lyricsInFlight.has(videoId) || upgradePending.has(videoId)) registerWaiter();
       return hit;
     }
+    registerWaiter();
+    lyricsInFlight.add(videoId);
     const task = fetchYtmLyrics(videoId, opts).catch(err => {
       console.warn('[YTM] lyrics fetch failed:', err);
       // 失敗は覚えない。次の再生でやり直せるようにする。
       lyricsCache.delete(videoId);
       return null;
+    }).finally(() => {
+      lyricsInFlight.delete(videoId);
+      if (!upgradePending.has(videoId)) upgradeWaiters.delete(videoId);
     });
     lyricsCache.set(videoId, task);
     trimMapToLimit(

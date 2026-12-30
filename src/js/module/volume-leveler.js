@@ -89,6 +89,7 @@ const VolumeLeveler = (() => {
 
   let applying = false;
   let pending = false;
+  let waitingForGesture = false;
   const apply = async () => {
     if (applying) { pending = true; return; }
     applying = true;
@@ -103,9 +104,16 @@ const VolumeLeveler = (() => {
         const audio = await ensureContext();
         if (!audio) {
           // 操作があれば動かせるようになる。その時にもう一度
-          document.addEventListener('pointerdown', () => apply(), { once: true, capture: true });
+          if (!waitingForGesture) {
+            waitingForGesture = true;
+            document.addEventListener('pointerdown', () => {
+              waitingForGesture = false;
+              apply();
+            }, { once: true, capture: true });
+          }
           break;
         }
+        waitingForGesture = false;
         graph = graphs.get(video) || buildGraph(audio, video);
         route(graph, boostDb);
         lastBoostDb = boostDb;

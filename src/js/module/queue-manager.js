@@ -3,6 +3,15 @@
 // 困らないが、デュアルモニタで左にウィンドウを置くと、隣のモニタへ
 // 移動する途中でここを横切る。掠めただけで開かないようにする。
 const QUEUE_OPEN_DWELL_MS = 160;
+const queueText = (key, fallback) => {
+  try {
+    if (typeof t === 'function') {
+      const value = t(key);
+      if (value && value !== key) return value;
+    }
+  } catch {}
+  return fallback;
+};
 
   const QueueManager = {
     observer: null,
@@ -194,8 +203,8 @@ const QUEUE_OPEN_DWELL_MS = 160;
       document.body.appendChild(trigger);
       const panel = createEl('div', 'ytm-queue-panel', '', `
         <div class="queue-header" style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
-          <h3 style="margin:0;line-height:1.1;">Up Next</h3>
-          <button class="queue-pin" type="button" title="Pin" aria-label="Pin Up Next" style="
+          <h3 style="margin:0;line-height:1.1;">${queueText('bc_up_next', 'Up Next')}</h3>
+          <button class="queue-pin" type="button" title="${queueText('bc_pin', 'Pin')}" aria-label="${queueText('bc_pin_up_next', 'Pin Up Next')}" style="
             display:inline-flex;
             align-items:center;
             justify-content:center;
@@ -212,7 +221,7 @@ const QUEUE_OPEN_DWELL_MS = 160;
           "></button>
         </div>
         <div class="queue-list-content">
-            <div class="lyric-loading">Loading...</div>
+            <div class="lyric-loading">${queueText('bc_loading', 'Loading...')}</div>
         </div>
       `);
       document.body.appendChild(panel);
@@ -235,7 +244,8 @@ const QUEUE_OPEN_DWELL_MS = 160;
       const applyPinnedUI = (pinned) => {
         if (!pinBtn) return;
         pinBtn.innerHTML = pinSvg(pinned);
-        pinBtn.title = pinned ? 'Unpin' : 'Pin';
+        pinBtn.title = pinned ? queueText('bc_unpin', 'Unpin') : queueText('bc_pin', 'Pin');
+        pinBtn.setAttribute('aria-label', pinned ? queueText('bc_unpin_up_next', 'Unpin Up Next') : queueText('bc_pin_up_next', 'Pin Up Next'));
         pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
         if (pinned) {
           pinBtn.dataset.pinned = '1';
@@ -336,21 +346,22 @@ const QUEUE_OPEN_DWELL_MS = 160;
       });
     },
 
+    _songChangeTimers: [],
     onSongChanged: function () {
       this.syncQueue();
       const syncTarget = () => {
         const target = this._targetContainer;
         if (target && target.isConnected) this.syncQueue(target);
+        else if (target) this._targetContainer = null;
       };
       syncTarget();
-      [500, 1000, 2000, 3000].forEach(ms => {
-        setTimeout(() => {
-          if (ui.queuePanel && ui.queuePanel.classList.contains('visible')) {
-            this.syncQueue();
-          }
-          syncTarget();
-        }, ms);
-      });
+      this._songChangeTimers.forEach(clearTimeout);
+      this._songChangeTimers = [500, 1000, 2000, 3000].map(ms => setTimeout(() => {
+        if (ui.queuePanel && ui.queuePanel.classList.contains('visible')) {
+          this.syncQueue();
+        }
+        syncTarget();
+      }, ms));
     },
 
     _isObserving: false,
@@ -386,6 +397,8 @@ const QUEUE_OPEN_DWELL_MS = 160;
     },
 
     stopObserver: function () {
+      clearTimeout(this._syncDebounce);
+      this._syncDebounce = null;
       if (this.observer && this._isObserving) {
         this.observer.disconnect();
         this._isObserving = false;

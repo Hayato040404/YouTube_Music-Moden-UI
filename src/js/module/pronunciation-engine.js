@@ -10,8 +10,28 @@ const HAS_KANA = /[ぁ-ゖァ-ヺ]/;
 const HAS_HAN = /[\u3400-\u9fff]/;
 let englishPromise = null;
 let japanesePromise = null;
+let dictIdleTimer = 0;
+const DICT_IDLE_MS = 5 * 60 * 1000;
 const lineCache = new Map();
-const CACHE_LIMIT = 1024;
+const CACHE_LIMIT = 512;
+
+function touchDictionaries() {
+  if (dictIdleTimer) clearTimeout(dictIdleTimer);
+  dictIdleTimer = setTimeout(() => {
+    dictIdleTimer = 0;
+    englishPromise = null;
+    japanesePromise = null;
+  }, DICT_IDLE_MS);
+  if (typeof dictIdleTimer?.unref === 'function') dictIdleTimer.unref();
+}
+
+function lruGet(map, key) {
+  if (!map.has(key)) return undefined;
+  const value = map.get(key);
+  map.delete(key);
+  map.set(key, value);
+  return value;
+}
 
 async function loadGzip(file) {
   const response = await fetch(chrome.runtime.getURL(`src/assets/pronunciation/${file}`));
@@ -20,6 +40,7 @@ async function loadGzip(file) {
 }
 
 function loadEnglish() {
+  touchDictionaries();
   if (!englishPromise) englishPromise = loadGzip('en.json.gz')
     .then(buffer => JSON.parse(new TextDecoder().decode(buffer)))
     .catch(error => { englishPromise = null; throw error; });
@@ -27,6 +48,7 @@ function loadEnglish() {
 }
 
 function loadJapanese() {
+  touchDictionaries();
   if (!japanesePromise) japanesePromise = (async () => {
     const files = ['base', 'check', 'tid', 'tid_pos', 'tid_map', 'cc', 'unk', 'unk_pos', 'unk_map', 'unk_char', 'unk_compat', 'unk_invoke'];
     const buffers = await Promise.all(files.map(file => loadGzip(`ja/${file}.dat.gz`)));
@@ -56,7 +78,7 @@ export async function pronounceLines(texts, { japanese = false } = {}) {
   for (let i = 0; i < texts.length; i++) {
     const text = texts[i];
     const key = `${mode}:${text}`;
-    let reading = lineCache.get(key);
+    let reading = lruGet(lineCache, key);
     if (reading === undefined) {
       if (songIsJapanese && (HAS_KANA.test(text) || HAS_HAN.test(text))) {
         reading = tokenizer ? japaneseToHangul(text, tokenizer, english || {})
@@ -118,7 +140,8 @@ export async function pronounceDetailed(texts, options = {}) {
   const results = [];
   for (const text of texts) {
     const key = `${target}:${japanese}:${text}`;
-    if (detailCache.has(key)) { results.push(detailCache.get(key)); continue; }
+    const cached = lruGet(detailCache, key);
+    if (cached !== undefined) { results.push(cached); continue; }
     let units = [], changed = false, valid = true;
     if (japanese && (HAS_KANA.test(text) || HAS_HAN.test(text))) {
       if (!tokenizer) { results.push({ line: '', segments: [] }); continue; }
