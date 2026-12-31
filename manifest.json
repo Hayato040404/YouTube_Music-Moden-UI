@@ -18,7 +18,9 @@
     "https://api-lyrics.simpmusic.org/*",
     "https://lrchub.coreone.work/*",
     "https://api-free.deepl.com/*",
-    "https://api.deepl.com/*"
+    "https://api.deepl.com/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
   ],
   "optional_host_permissions": [
     "https://music.163.com/*",
@@ -79,6 +81,7 @@
         "src/js/module/video-title.js",
         "src/js/module/lyrics-ui.js",
         "src/js/module/now-playing.js",
+        "src/js/module/lan-sync.js",
         "src/js/content.js"
       ],
       "css": [

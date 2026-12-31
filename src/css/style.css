@@ -5522,6 +5522,32 @@ a.settings-link-btn svg {
   line-height: 1.6;
 }
 
+.ytm-lan-setup-cmd {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: rgba(255, 255, 255, 0.82);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+#lan-sync-urls {
+  display: block;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+
+#lan-sync-urls a {
+  color: #9fc6ff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 @media (max-width: 760px) {
   .ytm-discord-setup-steps li {
     grid-template-columns: 24px minmax(0, 1fr);

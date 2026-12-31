@@ -26,11 +26,19 @@ const sourceText = (() => {
   return files.map(f => fs.readFileSync(new URL(f, root), 'utf8')).join('\n')
 })()
 
-test('平文 HTTP とローカルの待ち受けは残っていない', () => {
+// LAN 同期は、PC 上で動かす同梱サーバー(scripts/lan-server.mjs)へ
+// ループバック経由で WebSocket を張るため、127.0.0.1 / localhost だけは
+// 平文 HTTP を許可する。外部の平文 HTTP は今まで通り禁止。
+const LOOPBACK_LAN_HOSTS = new Set(['http://127.0.0.1/*', 'http://localhost/*']);
+
+test('平文 HTTP は LAN 同期のループバックだけ', () => {
   manifest.host_permissions.forEach(p => {
-    assert.ok(p.startsWith('https://'), `平文 HTTP が残っている: ${p}`)
+    assert.ok(
+      p.startsWith('https://') || LOOPBACK_LAN_HOSTS.has(p),
+      `平文 HTTP が残っている: ${p}`
+    )
   })
-  assert.ok(!manifest.host_permissions.some(p => /localhost|127\.0\.0\.1/.test(p)))
+  assert.ok(!manifest.host_permissions.some(p => /localhost|127\.0\.0\.1/.test(p) && !LOOPBACK_LAN_HOSTS.has(p)))
 })
 
 // 必須と任意の両方。任意(optional_host_permissions)は、更新のたびに

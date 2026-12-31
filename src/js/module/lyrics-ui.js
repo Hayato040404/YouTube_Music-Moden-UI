@@ -3463,6 +3463,8 @@ const SETTINGS_STORAGE_KEYS = [
   'ytm_korean_ruby',
   'ytm_korean_pronunciation',
   'ytm_korean_pronunciation_size',
+  'ytm_lan_sync_enabled',
+  'ytm_lan_sync_port',
 ];
 const MEANING_PINNED_SONGS_KEY = 'ytm_meaning_pinned_songs';
 let meaningPinnedSongs = new Set();
@@ -6971,6 +6973,11 @@ async function initSettings() {
   applyLyricEffectsSettings();
   await restorePipPreferences();
   config.discordEnabled = (await storage.get('ytm_discord_enabled')) === true;
+  config.lanSyncEnabled = (await storage.get('ytm_lan_sync_enabled')) === true;
+  const lanPortStored = Number(await storage.get('ytm_lan_sync_port'));
+  config.lanSyncPort = (Number.isInteger(lanPortStored) && lanPortStored >= 1024 && lanPortStored <= 65535)
+    ? lanPortStored
+    : 17890;
 
   // ★スライダー初期値反映
   const weightStored = await storage.get('ytm_lyric_weight');
@@ -7961,6 +7968,42 @@ function renderSettingsPanel() {
           </div>
 
           <div class="settings-panel" id="panel-integrations">
+            <div class="settings-section-title">${t('settings_sec_lan')}</div>
+            <div class="settings-group-card">
+              <label class="setting-row">
+                <span class="setting-info">
+                  <span class="setting-name">${t('settings_lan_enabled')}</span>
+                  <span class="setting-desc" id="lan-sync-enabled-desc">${t('settings_lan_desc')}</span>
+                </span>
+                <input type="checkbox" id="lan-sync-enabled-toggle" aria-describedby="lan-sync-enabled-desc">
+              </label>
+              <div class="setting-row action-row">
+                <div class="setting-info">
+                  <span class="setting-name">${t('settings_lan_port')}</span>
+                  <span class="setting-desc">${t('settings_lan_port_desc')}</span>
+                </div>
+                <input type="number" id="lan-sync-port-input" class="setting-input-text" min="1024" max="65535" step="1" inputmode="numeric">
+              </div>
+              <div class="setting-row action-row">
+                <div class="setting-info">
+                  <span class="setting-name">${t('settings_lan_status_title')}</span>
+                  <span class="setting-desc" id="lan-sync-status" role="status" aria-live="polite">${t(config.lanSyncEnabled ? 'settings_lan_status_waiting' : 'settings_lan_status_off')}</span>
+                  <span class="setting-desc" id="lan-sync-urls"></span>
+                </div>
+                <button type="button" id="lan-sync-status-btn" class="settings-action-btn btn-neutral">${t('settings_lan_status_check')}</button>
+              </div>
+            </div>
+            <div class="settings-section-title">${t('settings_lan_setup_title')}</div>
+            <div class="settings-group-card">
+              <p class="ytm-discord-setup-intro">${t('settings_lan_setup_desc')}</p>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <span class="setting-name">${t('settings_lan_setup_cmd')}</span>
+                  <code class="ytm-lan-setup-cmd">${t('settings_lan_setup_cmd_value')}</code>
+                </div>
+              </div>
+              <p class="ytm-discord-setup-note">${t('settings_lan_note')}</p>
+            </div>
             <div class="settings-section-title">${t('settings_sec_discord')}</div>
             <div class="settings-group-card">
               <label class="setting-row">
@@ -8142,6 +8185,67 @@ function renderSettingsPanel() {
   document.getElementById('discord-token-btn').addEventListener('click', () => {
     if (typeof CloudSync !== 'undefined' && CloudSync.openPanel) CloudSync.openPanel();
   });
+
+  const lanSyncToggle = document.getElementById('lan-sync-enabled-toggle');
+  const lanSyncPortInput = document.getElementById('lan-sync-port-input');
+  if (lanSyncToggle) lanSyncToggle.checked = !!config.lanSyncEnabled;
+  if (lanSyncPortInput) lanSyncPortInput.value = String(config.lanSyncPort || 17890);
+  // サーバーから返る URL などは DOM の textContent で入れる(innerHTML にしない)
+  const refreshLanSyncStatus = async () => {
+    const statusEl = document.getElementById('lan-sync-status');
+    const urlsEl = document.getElementById('lan-sync-urls');
+    if (!statusEl) return;
+    statusEl.textContent = t('settings_lan_status_waiting');
+    if (urlsEl) urlsEl.replaceChildren();
+    try {
+      const res = typeof safeRuntimeSendMessage === 'function'
+        ? await safeRuntimeSendMessage({ type: 'LAN_SYNC_GET_STATUS' })
+        : null;
+      if (!res || !res.ok) {
+        statusEl.textContent = t('settings_lan_status_no_server');
+        return;
+      }
+      if (!res.enabled) {
+        statusEl.textContent = t('settings_lan_status_off');
+      } else if (!res.serverRunning) {
+        statusEl.textContent = t('settings_lan_status_no_server');
+      } else if (!res.connected) {
+        statusEl.textContent = t('settings_lan_status_waiting');
+      } else {
+        const remotes = Number(res.remotes) || 0;
+        statusEl.textContent = `${t('settings_lan_status_connected')} (${remotes}台)`;
+      }
+      if (urlsEl && res.serverRunning && Array.isArray(res.urls) && res.urls.length) {
+        const frag = document.createDocumentFragment();
+        const label = document.createElement('span');
+        label.textContent = `${t('settings_lan_urls')}: `;
+        frag.appendChild(label);
+        res.urls.forEach((url, index) => {
+          if (index > 0) frag.appendChild(document.createTextNode(' / '));
+          const a = document.createElement('a');
+          a.href = String(url);
+          a.textContent = String(url);
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          frag.appendChild(a);
+        });
+        urlsEl.replaceChildren(frag);
+      }
+    } catch (e) {
+      statusEl.textContent = t('settings_lan_status_no_server');
+    }
+  };
+  if (lanSyncToggle) {
+    lanSyncToggle.addEventListener('change', () => {
+      // 保存は autosave 側。少し待ってから背景の接続状態を拾い直す
+      setTimeout(() => { void refreshLanSyncStatus(); }, 600);
+    });
+  }
+  const lanStatusButton = document.getElementById('lan-sync-status-btn');
+  if (lanStatusButton) {
+    lanStatusButton.addEventListener('click', () => { void refreshLanSyncStatus(); });
+  }
+  void refreshLanSyncStatus();
 
   document.getElementById('sync-offset-input').valueAsNumber = config.syncOffset || 0;
   document.getElementById('sync-offset-save-toggle').checked = config.saveSyncOffset;
@@ -8336,6 +8440,13 @@ function renderSettingsPanel() {
     config.alwaysShowMeaning = document.getElementById('meaning-always-toggle').checked;
     config.pipAutoOpen = document.getElementById('pip-auto-open-toggle').checked;
     config.discordEnabled = document.getElementById('discord-enabled-toggle').checked;
+    config.lanSyncEnabled = document.getElementById('lan-sync-enabled-toggle')?.checked === true;
+    const lanPortInput = document.getElementById('lan-sync-port-input');
+    const lanPortRaw = Number(lanPortInput?.value);
+    config.lanSyncPort = (Number.isInteger(lanPortRaw) && lanPortRaw >= 1024 && lanPortRaw <= 65535)
+      ? lanPortRaw
+      : 17890;
+    if (lanPortInput) lanPortInput.value = String(config.lanSyncPort);
     config.lyricWeight = document.getElementById('weight-slider').value;
     config.bgBrightness = document.getElementById('bright-slider').value;
     config.uiScale = normalizeUiScale(document.getElementById('ui-scale-slider')?.value);
@@ -8371,6 +8482,8 @@ function renderSettingsPanel() {
       storage.set(MEANING_ALWAYS_SHOW_KEY, config.alwaysShowMeaning),
       storage.set('ytm_pip_auto_open', config.pipAutoOpen),
       storage.set('ytm_discord_enabled', config.discordEnabled),
+      storage.set('ytm_lan_sync_enabled', config.lanSyncEnabled),
+      storage.set('ytm_lan_sync_port', config.lanSyncPort),
       storage.set('ytm_main_lang', config.mainLang),
       storage.set('ytm_sub_lang', config.subLang),
       storage.set('ytm_ui_lang', config.uiLang),

@@ -37,6 +37,22 @@ function createNowPlayingPoller() {
   }
 }
 
+function createLanSyncHub() {
+  return {
+    restore: async () => undefined,
+    loadSettings: async () => ({ enabled: false, port: 17890 }),
+    handleStorageChange: () => undefined,
+    publishState: () => false,
+    removeTab: () => undefined,
+    getStatus: async () => ({
+      enabled: false, port: 17890, connected: false, serverRunning: false,
+      urls: [], remotes: 0, lastError: null, hasState: false, stateUpdatedAt: 0,
+    }),
+    fetchHealth: async () => ({ serverRunning: false, urls: [], remotes: 0 }),
+    dispose: () => undefined,
+  }
+}
+
 // テストの chrome に、背景が読み込み時に登録する受け口が無ければ足す。
 function withBackgroundEvents(chrome = {}) {
   const runtime = { lastError: null, onInstalled: noopListener(), ...chrome.runtime }
@@ -49,6 +65,7 @@ export function runBackground(context) {
   vm.runInNewContext(backgroundSource, {
     createNowPlayingRelay,
     createNowPlayingPoller,
+    createLanSyncHub,
     console: { debug() {}, error() {}, log() {}, warn() {} },
     fetch,
     self: { addEventListener() {} },

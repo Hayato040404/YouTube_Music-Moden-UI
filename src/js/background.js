@@ -7,6 +7,7 @@ import * as LocalLyrics from './module/local-lyrics.js';
 import { pronounceDetailed } from './module/pronunciation-engine.js';
 import { createNowPlayingRelay } from './module/bg-now-playing.js';
 import { createNowPlayingPoller } from './module/bg-now-playing-poll.js';
+import { createLanSyncHub } from './module/bg-lan-sync.js';
 
 // A service worker may restart between heartbeats. Keep only the owning tab in
 // session storage, so another paused tab cannot erase that tab's activity.
@@ -50,9 +51,16 @@ nowPlayingPoller = createNowPlayingPoller({
 });
 void nowPlayingPoller.restore();
 
+// 同じ LAN の別端末へ歌詞・再生状態を配る(同梱の scripts/lan-server.mjs 経由)。
+const lanSyncHub = createLanSyncHub({ api: chrome });
+void lanSyncHub.restore();
+
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   if (changes.ytm_discord_enabled) void nowPlayingPoller.refreshSettings();
+  if (changes.ytm_lan_sync_enabled || changes.ytm_lan_sync_port) {
+    lanSyncHub.handleStorageChange(changes, area);
+  }
   const credential = changes[CloudSync.CLOUD_STORAGE_KEY];
   const oldToken = credential?.oldValue?.recoveryToken;
   const newToken = credential?.newValue?.recoveryToken;
@@ -74,6 +82,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   nowPlayingPoller.removeTab(tabId);
+  lanSyncHub.removeTab(tabId);
   void nowPlayingRelay.removeTab(tabId);
 });
 
@@ -287,6 +296,28 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
       ? nowPlayingRelay.update(req.payload, sender)
       : req.type === 'NOW_PLAYING_CLEAR' ? nowPlayingRelay.clear(sender) : nowPlayingRelay.status();
     operation.then(sendResponse).catch(() => sendResponse({ ok: false, error: 'RELAY_ERROR' }));
+    return true;
+  }
+
+  if (req.type === 'LAN_SYNC_STATE') {
+    // トップレベルの YTM ページだけが状態を公開できる。
+    let trusted = false;
+    try {
+      trusted = sender.id === chrome.runtime.id && sender.frameId === 0 &&
+        new URL(sender.url || sender.tab?.url).origin === 'https://music.youtube.com';
+    } catch (_) { /* Invalid or missing sender. */ }
+    if (!trusted) { sendResponse({ ok: false, error: 'INVALID_SENDER' }); return; }
+    const ok = lanSyncHub.publishState(req.payload, sender.tab?.id ?? null);
+    sendResponse({ ok });
+    return;
+  }
+
+  if (req.type === 'LAN_SYNC_GET_STATUS') {
+    // 設定パネル(拡張のページ / content script)からだけ問い合わせられる。
+    if (sender.id !== chrome.runtime.id) { sendResponse({ ok: false, error: 'INVALID_SENDER' }); return; }
+    lanSyncHub.getStatus()
+      .then(status => sendResponse({ ok: true, ...status }))
+      .catch(err => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
 
