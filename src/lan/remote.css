@@ -389,6 +389,8 @@ html, body {
   overscroll-behavior: contain;
   mask-image: linear-gradient(180deg, transparent, #000 14%, #000 50%, transparent);
   -webkit-mask-image: linear-gradient(180deg, transparent, #000 14%, #000 50%, transparent);
+  /* キャンバス背景が失敗しても歌詞エリアが白く飛ばないよう、暗めの背景を明示 */
+  background: rgba(0, 0, 0, 0.35);
 }
 #my-lyrics-container::-webkit-scrollbar { display: none; }
 #my-lyrics-container.is-empty {

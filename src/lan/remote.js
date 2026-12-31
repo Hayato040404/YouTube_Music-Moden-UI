@@ -269,8 +269,9 @@
         grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.82)`);
         grad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.34)`);
         grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, width, height);
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fill();
       }
       ctx.globalCompositeOperation = 'source-over';
     };
