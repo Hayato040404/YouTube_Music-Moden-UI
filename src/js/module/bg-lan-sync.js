@@ -68,6 +68,8 @@ export function createLanSyncHub(options = {}) {
   let stateUpdatedAt = 0;
   let ownerTabId = null;
   let lastError = null;
+  let serverUrls = [];
+  let lastFetchError = null;
 
   const debugLog = (...args) => {
     try { logger.debug?.('[LAN]', ...args); } catch { /* ignore */ }
@@ -175,6 +177,7 @@ export function createLanSyncHub(options = {}) {
     socketPort = null;
     connecting = false;
     connected = false;
+    serverUrls = [];
     if (old) {
       try { old.close(); } catch { /* ignore */ }
     }
@@ -207,6 +210,15 @@ export function createLanSyncHub(options = {}) {
       return;
     }
     if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'hello' && msg.role === 'extension') {
+      // サーバーが生きていれば WS の hello に LAN URL が入っている。
+      // fetch(/health) が Local Network Access 等で止まる環境でも、
+      // 接続できている事実と URL はここから拾える。
+      if (Array.isArray(msg.urls)) {
+        serverUrls = msg.urls.filter(u => typeof u === 'string' && /^https?:\/\//.test(u));
+      }
+      return;
+    }
     if (msg.type === 'ping') {
       sendRaw({ type: 'pong', t: Date.now() });
     } else if (msg.type === 'request_state') {
@@ -227,9 +239,11 @@ export function createLanSyncHub(options = {}) {
       return;
     }
     const targetPort = port;
+    // 127.0.0.1 が環境依存で塞がれている場合に備え、失敗したら localhost も試す。
+    const host = reconnectAttempt % 2 === 0 ? '127.0.0.1' : 'localhost';
     let ws;
     try {
-      ws = new WebSocketImpl(`ws://127.0.0.1:${targetPort}/ws?role=extension`);
+      ws = new WebSocketImpl(`ws://${host}:${targetPort}/ws?role=extension`);
     } catch (e) {
       lastError = String(e);
       scheduleReconnect();
@@ -264,6 +278,7 @@ export function createLanSyncHub(options = {}) {
       socketPort = null;
       connecting = false;
       connected = false;
+      serverUrls = [];
       scheduleReconnect();
     });
     addListener('error', (e) => {
@@ -354,10 +369,7 @@ export function createLanSyncHub(options = {}) {
     if (ownerTabId != null && ownerTabId === tabId) ownerTabId = null;
   };
 
-  const fetchHealth = async () => {
-    const empty = { serverRunning: false, urls: [], remotes: 0, health: null };
-    if (typeof fetchFn !== 'function') return empty;
-    const base = `http://127.0.0.1:${port}`;
+  const fetchHealthFrom = async (base) => {
     let timer = null;
     let controller = null;
     try {
@@ -368,42 +380,87 @@ export function createLanSyncHub(options = {}) {
           reject(new Error('timeout'));
         }, healthTimeoutMs);
       });
-      const request = fetchFn(`${base}/health`, {
+      const request = fetchFn.call(globalThis, `${base}/health`, {
         cache: 'no-store',
         ...(controller ? { signal: controller.signal } : {}),
       });
       const res = await Promise.race([request, timeout]);
-      if (!res || !res.ok) return empty;
+      if (!res || !res.ok) return { ok: false, error: `http_${res ? res.status : 'error'}` };
       const data = await res.json();
-      if (!data || data.ok !== true) return empty;
+      if (!data || data.ok !== true) return { ok: false, error: 'invalid_health' };
       const urls = Array.isArray(data.urls)
         ? data.urls.filter(u => typeof u === 'string' && /^https?:\/\//.test(u))
         : [];
       return {
+        ok: true,
         serverRunning: true,
         urls: urls.length ? urls : [`${base}/`],
         remotes: Number(data.remotes) > 0 ? Number(data.remotes) : 0,
         health: data,
       };
-    } catch {
-      return empty;
+    } catch (e) {
+      return { ok: false, error: String(e?.message || e) };
     } finally {
       if (timer) clearTimeout(timer);
     }
   };
 
+  const fetchHealth = async () => {
+    const empty = { serverRunning: false, urls: [], remotes: 0, health: null, error: null };
+    if (typeof fetchFn !== 'function') return { ...empty, error: 'fetch_unavailable' };
+    // 127.0.0.1 が Local Network Access / IPv6 設定などで失敗したら localhost も試す。
+    const bases = [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
+    let last = { ...empty };
+    for (const base of bases) {
+      const result = await fetchHealthFrom(base);
+      if (result.ok) {
+        lastFetchError = null;
+        return {
+          serverRunning: true,
+          urls: result.urls,
+          remotes: result.remotes,
+          health: result.health,
+          error: null,
+        };
+      }
+      last = { ...empty, error: result.error };
+    }
+    lastFetchError = last.error;
+    return last;
+  };
+
+  const nudge = () => {
+    if (disposed || !enabled) return;
+    if (connected && socket) return;
+    if (connecting) return;
+    clearReconnect();
+    reconnectAttempt = 0;
+    closeSocket();
+    connect();
+  };
+
   const getStatus = async () => {
     await ensureLoaded();
+    // 設定画面を開いた時点でサーバーが起動していれば、待たずに繋ぎ直す。
+    nudge();
     const health = await fetchHealth();
+    const wsConnected = connected;
+    const serverRunning = health.serverRunning || wsConnected;
+    let urls = [];
+    if (health.serverRunning && health.urls.length) urls = health.urls;
+    else if (serverUrls.length) urls = serverUrls;
+    else if (serverRunning) urls = [`http://localhost:${port}/`];
     return {
       enabled,
       port,
       connected,
       connecting,
-      serverRunning: health.serverRunning,
-      urls: health.serverRunning ? health.urls : [],
+      wsConnected,
+      serverRunning,
+      urls,
       remotes: health.remotes,
-      lastError,
+      lastError: lastError || (serverRunning ? null : lastFetchError),
+      fetchError: lastFetchError,
       ownerTabId: ownerTabId ?? null,
       hasState: !!lastState,
       stateUpdatedAt,
@@ -423,6 +480,7 @@ export function createLanSyncHub(options = {}) {
     removeTab,
     getStatus,
     fetchHealth,
+    nudge,
     dispose,
     get connected() { return connected; },
     get enabled() { return enabled; },

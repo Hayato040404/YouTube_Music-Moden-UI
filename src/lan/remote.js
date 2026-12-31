@@ -1,28 +1,29 @@
-/* LAN 同期のリモート表示。サーバーから届く状態を描画し、操作をコマンドとして返す。
+/* LAN 同期のリモート表示。拡張機能のフルスクリーン(BitChord / Apple Music 風)
+   UI と同じレイアウトで描画し、操作をコマンドとして返す。
    サーバー由来の文字列は必ず textContent で入れる(innerHTML は使わない)。 */
 (() => {
   'use strict';
 
   const $ = (id) => document.getElementById(id);
   const el = {
-    backdropArt: $('backdrop-art'),
+    bg: $('ytm-custom-bg'),
+    canvas: $('ytm-fluid-bg'),
+    wrapper: $('ytm-custom-wrapper'),
     syncStatus: $('sync-status'),
     syncLabel: $('sync-label'),
-    remoteClock: $('remote-clock'),
+    artContainer: $('ytm-artwork-container'),
     art: $('art'),
-    artFrame: document.querySelector('.art-frame'),
-    title: $('title'),
-    artist: $('artist'),
-    album: $('album'),
-    sourceChip: $('source-chip'),
-    lyricsScroller: $('lyrics-scroller'),
+    artGlow: $('art-glow'),
+    title: $('ytm-custom-title'),
+    artist: $('ytm-custom-artist'),
+    album: $('ytm-custom-album'),
+    lyricsScroller: $('my-lyrics-container'),
     lyricsList: $('lyrics-list'),
     lyricsEmpty: $('lyrics-empty'),
+    scrubber: $('scrubber'),
     progress: $('progress'),
-    progressFill: $('progress-fill'),
-    progressThumb: $('progress-thumb'),
     timeCurrent: $('time-current'),
-    timeDuration: $('time-duration'),
+    timeRemaining: $('time-remaining'),
     btnShuffle: $('btn-shuffle'),
     btnPrev: $('btn-prev'),
     btnToggle: $('btn-toggle'),
@@ -30,9 +31,15 @@
     btnMute: $('btn-mute'),
     iconPlay: $('icon-play'),
     iconPause: $('icon-pause'),
-    iconVolume: $('icon-volume'),
-    iconMuted: $('icon-muted'),
+    volumeWrap: $('volume-wrap'),
     volume: $('volume'),
+    waves: Array.from(document.querySelectorAll('.bc-wave')),
+    btnFullscreen: $('btn-fullscreen'),
+    iconMaximize: $('icon-maximize'),
+    iconMinimize: $('icon-minimize'),
+    btnTranslate: $('btn-translate'),
+    iconTranslateOn: $('icon-translate-on'),
+    iconTranslateOff: $('icon-translate-off'),
     offlineBanner: $('offline-banner'),
     offlineText: $('offline-text'),
     toast: $('toast'),
@@ -72,6 +79,7 @@
   let dragFraction = 0;
   let volumeDebounce = null;
   let toastTimer = null;
+  let translateVisible = true;
 
   const reducedMotion = () => {
     try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; }
@@ -114,6 +122,7 @@
     const showOffline = !wsOpen || !extensionOnline;
     el.offlineBanner.hidden = !showOffline;
     if (showOffline) {
+      el.offlineBanner.dataset.state = dataState;
       el.offlineText.textContent = wsOpen
         ? 'PC の YTM-Immersion が LAN 同期に接続していません(設定 → 連携 → LAN 同期)。'
         : 'サーバーに接続できません。PC で node scripts/lan-server.mjs が動いているか確認してください。';
@@ -157,56 +166,200 @@
     return Math.max(0, pos);
   };
 
-  const applyState = (next) => {
-    if (!next || typeof next !== 'object') return;
-    const prevTrack = trackKey;
-    state = {
-      track: next.track && typeof next.track === 'object' ? {
-        id: String(next.track.id || ''),
-        title: String(next.track.title || ''),
-        artist: String(next.track.artist || ''),
-        album: String(next.track.album || ''),
-      } : { id: '', title: '', artist: '', album: '' },
-      artwork: typeof next.artwork === 'string' ? next.artwork : '',
-      isPlaying: next.isPlaying === true,
-      positionSec: Number.isFinite(Number(next.positionSec)) ? Math.max(0, Number(next.positionSec)) : 0,
-      durationSec: Number.isFinite(Number(next.durationSec)) ? Math.max(0, Number(next.durationSec)) : 0,
-      volume: Number.isFinite(Number(next.volume)) ? Math.max(0, Math.min(1, Number(next.volume))) : 1,
-      muted: next.muted === true,
-      playbackRate: Number.isFinite(Number(next.playbackRate)) && Number(next.playbackRate) > 0 ? Number(next.playbackRate) : 1,
-      syncOffsetMs: Number.isFinite(Number(next.syncOffsetMs)) ? Number(next.syncOffsetMs) : 0,
-      sourceLabel: typeof next.sourceLabel === 'string' ? next.sourceLabel : '',
-      lyrics: next.lyrics && typeof next.lyrics === 'object' ? {
-        synced: next.lyrics.synced === true,
-        lines: Array.isArray(next.lyrics.lines) ? next.lyrics.lines : [],
-      } : { synced: false, lines: [] },
-    };
-    baseAt = performance.now();
-    if (!dragging) dragFraction = 0;
-    updateTrack(prevTrack);
-    updateLyrics();
-    updateVolumeUi();
-    updatePlayUi();
-    updateProgress();
-    updateLyricsActive(true);
-  };
+  // ── 背景のメッシュ(拡張の FluidBg と同じ考え方の簡易 2D 版) ──
+  const MeshBg = (() => {
+    const GRID = 4;
+    const SIDE = GRID * 3;
+    const FALLBACK = Array.from({ length: GRID * GRID }, () => [52, 52, 56]);
+    const BLOBS = Array.from({ length: GRID * GRID }, (_, i) => {
+      const row = Math.floor(i / GRID);
+      const col = i % GRID;
+      const spread = (n) => -0.1 + ((n + 0.5) / GRID) * 1.2;
+      const seed = (n) => ((Math.sin(i * 12.9898 + n * 78.233) * 43758.5453) % 1 + 1) % 1;
+      return {
+        x: spread(GRID - 1 - row),
+        y: spread(col),
+        phase: [seed(1), seed(2), seed(3)].map((v) => v * Math.PI * 2),
+        speed: [0.07 + seed(4) * 0.06, 0.06 + seed(5) * 0.06, 0.05 + seed(6) * 0.04],
+      };
+    });
 
+    const canvas = el.canvas;
+    const ctx = canvas ? canvas.getContext('2d') : null;
+    let cells = FALLBACK;
+    let fromCells = FALLBACK;
+    let toCells = FALLBACK;
+    let fadeStart = -Infinity;
+    let hasPalette = false;
+    let rafId = 0;
+    let lastFrame = 0;
+    let sampleToken = 0;
+    let width = 0;
+    let height = 0;
+    let dpr = 1;
+
+    const shape = ([r, g, b]) => {
+      const gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const sat = [r, g, b].map((v) => gray + (v - gray) * 1.3);
+      const lum = gray / 255;
+      const k = lum > 0.38 ? 0.38 / lum : 1;
+      return sat.map((v) => Math.round(Math.min(255, Math.max(0, v * k))));
+    };
+
+    const extractPalette = (img) => {
+      const sample = document.createElement('canvas');
+      sample.width = SIDE;
+      sample.height = SIDE;
+      const sctx = sample.getContext('2d', { willReadFrequently: true });
+      if (!sctx) return null;
+      sctx.drawImage(img, 0, 0, SIDE, SIDE);
+      const data = sctx.getImageData(0, 0, SIDE, SIDE).data;
+      const out = new Array(GRID * GRID);
+      for (let row = 0; row < GRID; row++) {
+        for (let col = 0; col < GRID; col++) {
+          let r = 0; let g = 0; let b = 0; let n = 0;
+          for (let dy = 0; dy < 3; dy++) {
+            for (let dx = 0; dx < 3; dx++) {
+              const x = col * 3 + dx;
+              const y = row * 3 + dy;
+              const o = (y * SIDE + x) * 4;
+              r += data[o]; g += data[o + 1]; b += data[o + 2]; n += 1;
+            }
+          }
+          // 4 分の 1 回転させて「ぼかした鏡」に見えないようにする
+          out[col * GRID + (GRID - 1 - row)] = shape([r / n, g / n, b / n]);
+        }
+      }
+      return out;
+    };
+
+    const resize = () => {
+      if (!canvas || !ctx) return;
+      dpr = Math.min(2, window.devicePixelRatio || 1);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = Math.max(1, Math.round(width * dpr));
+      canvas.height = Math.max(1, Math.round(height * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+
+    const draw = (now) => {
+      if (!ctx || !width || !height) return;
+      const t = now / 1000;
+      const fade = Math.max(0, Math.min(1, (now - fadeStart) / 1200));
+      const ease = 1 - Math.pow(1 - fade, 3);
+      const current = cells.map((c, i) => {
+        const a = fromCells[i] || FALLBACK[i];
+        const b = toCells[i] || c;
+        return [0, 1, 2].map((j) => a[j] + (b[j] - a[j]) * ease);
+      });
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = '#343438';
+      ctx.fillRect(0, 0, width, height);
+      ctx.globalCompositeOperation = 'lighter';
+      const side = Math.max(width, height);
+      for (let i = 0; i < BLOBS.length; i++) {
+        const blob = BLOBS[i];
+        const x = (blob.x + 0.16 * Math.sin(t * blob.speed[0] + blob.phase[0])) * width;
+        const y = (blob.y + 0.2 * Math.cos(t * blob.speed[1] + blob.phase[1])) * height;
+        const z = 0.62 * (0.85 + 0.2 * Math.sin(t * blob.speed[2] + blob.phase[2]));
+        const radius = Math.max(24, z * side);
+        const [r, g, b] = current[i];
+        const grad = ctx.createRadialGradient(x, y, 0, x, y, radius);
+        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.82)`);
+        grad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.34)`);
+        grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, width, height);
+      }
+      ctx.globalCompositeOperation = 'source-over';
+    };
+
+    const loop = (now) => {
+      rafId = 0;
+      if (!hasPalette || document.hidden) return;
+      if (now - lastFrame < 1000 / 30) {
+        rafId = requestAnimationFrame(loop);
+        return;
+      }
+      lastFrame = now;
+      draw(now);
+      rafId = requestAnimationFrame(loop);
+    };
+
+    const start = () => {
+      if (!ctx || !canvas || !hasPalette) return;
+      if (!width || !height) resize();
+      if (reducedMotion()) {
+        draw(performance.now());
+        return;
+      }
+      if (!rafId) rafId = requestAnimationFrame(loop);
+    };
+
+    const clear = () => {
+      sampleToken += 1;
+      hasPalette = false;
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      el.bg.classList.remove('mesh-ready');
+    };
+
+    const sample = (artUrl) => {
+      if (!ctx || !canvas || !artUrl) { clear(); return; }
+      const token = ++sampleToken;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (token !== sampleToken) return;
+        let next = null;
+        try { next = extractPalette(img); } catch { next = null; }
+        if (!next) { clear(); return; }
+        fromCells = cells;
+        toCells = next;
+        cells = next;
+        fadeStart = performance.now();
+        hasPalette = true;
+        resize();
+        el.bg.classList.add('mesh-ready');
+        start();
+      };
+      img.onerror = () => { if (token === sampleToken) clear(); };
+      img.src = artUrl;
+    };
+
+    window.addEventListener('resize', () => {
+      if (!hasPalette) return;
+      resize();
+      draw(performance.now());
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && hasPalette) start();
+    });
+
+    return { sample, clear };
+  })();
+
+  // ── 状態の描画 ──
   const updateTrack = (prevTrack) => {
     const t = state.track || {};
     const newKey = `${t.id}|${t.title}|${t.artist}|${t.album}`;
     if (newKey !== prevTrack) {
       el.title.textContent = t.title || '再生待ち';
       el.artist.textContent = t.artist || '';
-      el.album.textContent = t.album || '';
+      el.album.textContent = t.album ? `${t.artist ? ' — ' : ''}${t.album}` : '';
       trackKey = newKey;
+      if ('mediaSession' in navigator && typeof MediaMetadata === 'function') {
+        try {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: t.title || '',
+            artist: t.artist || '',
+            album: t.album || '',
+            artwork: /^https?:\/\//i.test(state.artwork) ? [{ src: state.artwork }] : [],
+          });
+        } catch { /* ignore */ }
+      }
     } else if (t.title && el.title.textContent !== t.title) {
       el.title.textContent = t.title;
-    }
-    if (state.sourceLabel) {
-      el.sourceChip.hidden = false;
-      el.sourceChip.textContent = `歌詞: ${state.sourceLabel}`;
-    } else {
-      el.sourceChip.hidden = true;
     }
 
     const artUrl = state.artwork;
@@ -214,18 +367,25 @@
     if (artUrl !== currentArt) {
       el.art.dataset.src = artUrl;
       if (/^https?:\/\//i.test(artUrl)) {
-        el.artFrame.classList.remove('has-art');
+        el.artContainer.classList.remove('no-art');
         el.art.src = artUrl;
-        el.backdropArt.style.backgroundImage = `url(${JSON.stringify(artUrl)})`;
-        el.art.onload = () => el.artFrame.classList.add('has-art');
+        el.artGlow.src = artUrl;
+        el.bg.classList.remove('no-art');
+        el.bg.style.setProperty('--bg-art', `url(${JSON.stringify(artUrl)})`);
         el.art.onerror = () => {
-          el.artFrame.classList.remove('has-art');
-          el.backdropArt.style.backgroundImage = '';
+          el.artContainer.classList.add('no-art');
+          el.bg.classList.add('no-art');
+          el.bg.style.setProperty('--bg-art', 'none');
+          MeshBg.clear();
         };
+        MeshBg.sample(artUrl);
       } else {
         el.art.removeAttribute('src');
-        el.artFrame.classList.remove('has-art');
-        el.backdropArt.style.backgroundImage = '';
+        el.artGlow.removeAttribute('src');
+        el.artContainer.classList.add('no-art');
+        el.bg.classList.add('no-art');
+        el.bg.style.setProperty('--bg-art', 'none');
+        MeshBg.clear();
       }
     }
   };
@@ -235,27 +395,32 @@
     el.iconPlay.hidden = playing;
     el.iconPause.hidden = !playing;
     el.btnToggle.setAttribute('aria-label', playing ? '一時停止' : '再生');
+    if (playing) el.wrapper.removeAttribute('data-paused');
+    else el.wrapper.setAttribute('data-paused', '');
   };
 
   const updateVolumeUi = () => {
     const vol = Number.isFinite(state.volume) ? state.volume : 1;
-    const pct = Math.round(Math.max(0, Math.min(1, vol)) * 100);
-    el.volume.value = String(vol);
-    el.volume.style.setProperty('--vol', `${pct}%`);
-    el.iconVolume.hidden = state.muted;
-    el.iconMuted.hidden = !state.muted;
+    const clamped = Math.max(0, Math.min(1, vol));
+    const pct = Math.round(clamped * 100);
+    el.volume.value = String(clamped);
+    el.volume.style.setProperty('--fill', `${pct}%`);
+    const level = state.muted ? 0 : clamped;
+    const shown = level === 0 ? 0 : level < 1 / 3 ? 1 : level < 2 / 3 ? 2 : 3;
+    el.waves.forEach((wave, i) => {
+      wave.style.opacity = i < shown ? '1' : '0.25';
+    });
     el.btnMute.setAttribute('aria-label', state.muted ? 'ミュート解除' : 'ミュート');
+    el.btnMute.setAttribute('aria-pressed', state.muted ? 'true' : 'false');
   };
 
   const updateProgress = () => {
     const duration = getDuration();
     const pos = getPosition();
     const frac = duration > 0 ? Math.max(0, Math.min(1, pos / duration)) : 0;
-    const pct = (frac * 100).toFixed(2);
-    el.progressFill.style.width = `${pct}%`;
-    el.progressThumb.style.left = `${pct}%`;
+    el.scrubber.style.setProperty('--progress', frac.toFixed(4));
     el.timeCurrent.textContent = formatTime(pos);
-    el.timeDuration.textContent = formatTime(duration);
+    el.timeRemaining.textContent = `-${formatTime(Math.max(0, duration - pos))}`;
     el.progress.setAttribute('aria-valuemax', String(Math.round(duration)));
     el.progress.setAttribute('aria-valuenow', String(Math.round(pos)));
   };
@@ -292,20 +457,21 @@
     el.lyricsList.replaceChildren();
     lyricEls = [];
     el.lyricsEmpty.hidden = lines.length > 0;
+    el.lyricsScroller.classList.toggle('is-empty', lines.length === 0);
     const frag = document.createDocumentFragment();
     lines.forEach((line, index) => {
       const row = document.createElement('div');
       row.className = 'lyric-line';
       if (!synced || line.t === null) row.classList.add('plain');
-      if (line.side === 'right') row.classList.add('side-right');
-      else if (line.side === 'left') row.classList.add('side-left');
+      if (line.side === 'right') row.classList.add('sub-vocal');
+      else if (line.side === 'left') row.classList.add('main-vocal');
       const main = document.createElement('span');
-      main.className = 'lyric-text';
+      main.className = 'lyric-main';
       main.textContent = line.text;
       row.appendChild(main);
       if (line.tr) {
         const sub = document.createElement('span');
-        sub.className = 'lyric-sub';
+        sub.className = 'lyric-translation';
         sub.textContent = line.tr;
         row.appendChild(sub);
       }
@@ -320,6 +486,39 @@
     });
     el.lyricsList.appendChild(frag);
     el.lyricsScroller.scrollTop = 0;
+  };
+
+  const applyState = (next) => {
+    if (!next || typeof next !== 'object') return;
+    const prevTrack = trackKey;
+    state = {
+      track: next.track && typeof next.track === 'object' ? {
+        id: String(next.track.id || ''),
+        title: String(next.track.title || ''),
+        artist: String(next.track.artist || ''),
+        album: String(next.track.album || ''),
+      } : { id: '', title: '', artist: '', album: '' },
+      artwork: typeof next.artwork === 'string' ? next.artwork : '',
+      isPlaying: next.isPlaying === true,
+      positionSec: Number.isFinite(Number(next.positionSec)) ? Math.max(0, Number(next.positionSec)) : 0,
+      durationSec: Number.isFinite(Number(next.durationSec)) ? Math.max(0, Number(next.durationSec)) : 0,
+      volume: Number.isFinite(Number(next.volume)) ? Math.max(0, Math.min(1, Number(next.volume))) : 1,
+      muted: next.muted === true,
+      playbackRate: Number.isFinite(Number(next.playbackRate)) && Number(next.playbackRate) > 0 ? Number(next.playbackRate) : 1,
+      syncOffsetMs: Number.isFinite(Number(next.syncOffsetMs)) ? Number(next.syncOffsetMs) : 0,
+      lyrics: next.lyrics && typeof next.lyrics === 'object' ? {
+        synced: next.lyrics.synced === true,
+        lines: Array.isArray(next.lyrics.lines) ? next.lyrics.lines : [],
+      } : { synced: false, lines: [] },
+    };
+    baseAt = performance.now();
+    if (!dragging) dragFraction = 0;
+    updateTrack(prevTrack);
+    updateLyrics();
+    updateVolumeUi();
+    updatePlayUi();
+    updateProgress();
+    updateLyricsActive(true);
   };
 
   const findActiveIndex = (pos) => {
@@ -416,29 +615,35 @@
     seekTo(getPosition() + delta);
   };
 
-  const flash = (btn) => {
-    if (!btn) return;
-    btn.classList.add('flash');
-    setTimeout(() => btn.classList.remove('flash'), 180);
+  const setVolumeBy = (delta) => {
+    const next = Math.max(0, Math.min(1, (Number(state.volume) || 0) + delta));
+    state.volume = next;
+    state.muted = false;
+    updateVolumeUi();
+    clearTimeout(volumeDebounce);
+    volumeDebounce = setTimeout(() => sendCommand('volume', Number(next.toFixed(3))), 70);
   };
 
   el.btnToggle.addEventListener('click', togglePlay);
-  el.btnNext.addEventListener('click', () => { flash(el.btnNext); sendCommand('next'); });
-  el.btnPrev.addEventListener('click', () => { flash(el.btnPrev); sendCommand('prev'); });
-  el.btnShuffle.addEventListener('click', () => { flash(el.btnShuffle); sendCommand('shuffle'); });
+  el.btnNext.addEventListener('click', () => sendCommand('next'));
+  el.btnPrev.addEventListener('click', () => sendCommand('prev'));
+  el.btnShuffle.addEventListener('click', () => {
+    const next = el.btnShuffle.getAttribute('aria-pressed') !== 'true';
+    el.btnShuffle.setAttribute('aria-pressed', next ? 'true' : 'false');
+    sendCommand('shuffle');
+  });
   el.btnMute.addEventListener('click', () => {
     state.muted = !state.muted;
     updateVolumeUi();
     sendCommand('mute', state.muted);
   });
+  el.artContainer.addEventListener('click', togglePlay);
 
   el.volume.addEventListener('input', () => {
     const value = Math.max(0, Math.min(1, Number(el.volume.value) || 0));
     state.volume = value;
     state.muted = false;
-    el.volume.style.setProperty('--vol', `${Math.round(value * 100)}%`);
-    el.iconVolume.hidden = false;
-    el.iconMuted.hidden = true;
+    updateVolumeUi();
     clearTimeout(volumeDebounce);
     volumeDebounce = setTimeout(() => sendCommand('volume', Number(value.toFixed(3))), 70);
   });
@@ -478,12 +683,13 @@
     if (!rect.width) return 0;
     return Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
   };
+
   el.progress.addEventListener('pointerdown', (ev) => {
     if (ev.button !== undefined && ev.button !== 0) return;
     if (getDuration() <= 0) return;
     dragging = true;
     dragFraction = fractionFromPointer(ev);
-    el.progress.classList.add('dragging');
+    el.scrubber.dataset.dragging = '';
     try { el.progress.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
     updateProgress();
     ev.preventDefault();
@@ -496,7 +702,7 @@
   const finishDrag = (ev, commit) => {
     if (!dragging) return;
     dragging = false;
-    el.progress.classList.remove('dragging');
+    delete el.scrubber.dataset.dragging;
     try { el.progress.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
     if (commit) seekTo(dragFraction * getDuration());
     else updateProgress();
@@ -527,17 +733,49 @@
     else if (ev.key === 'n' || ev.key === 'N') { sendCommand('next'); }
     else if (ev.key === 'p' || ev.key === 'P') { sendCommand('prev'); }
     else if (ev.key === 'm' || ev.key === 'M') { el.btnMute.click(); }
-    else if (ev.key === 's' || ev.key === 'S') { sendCommand('shuffle'); }
+    else if (ev.key === 's' || ev.key === 'S') { el.btnShuffle.click(); }
+    else if (ev.key === 'f' || ev.key === 'F') { el.btnFullscreen.click(); }
+    else if (ev.key === 't' || ev.key === 'T') { el.btnTranslate.click(); }
   });
 
-  const setVolumeBy = (delta) => {
-    const next = Math.max(0, Math.min(1, (Number(state.volume) || 0) + delta));
-    state.volume = next;
-    state.muted = false;
-    updateVolumeUi();
-    clearTimeout(volumeDebounce);
-    volumeDebounce = setTimeout(() => sendCommand('volume', Number(next.toFixed(3))), 70);
+  // ── 角のボタン(全画面 / 翻訳) ──
+  const updateFullscreenUi = () => {
+    const active = !!(document.fullscreenElement || document.webkitFullscreenElement);
+    el.iconMaximize.hidden = active;
+    el.iconMinimize.hidden = !active;
+    el.btnFullscreen.setAttribute('aria-label', active ? '全画面を終了' : '全画面');
+    el.btnFullscreen.title = active ? '全画面を終了' : '全画面';
   };
+  if (el.btnFullscreen) {
+    if (typeof document.documentElement.requestFullscreen !== 'function') {
+      el.btnFullscreen.hidden = true;
+    } else {
+      el.btnFullscreen.addEventListener('click', () => {
+        try {
+          if (document.fullscreenElement) {
+            void document.exitFullscreen?.();
+          } else {
+            void document.documentElement.requestFullscreen?.().catch(() => {});
+          }
+        } catch { /* ignore */ }
+      });
+      document.addEventListener('fullscreenchange', updateFullscreenUi);
+      updateFullscreenUi();
+    }
+  }
+  if (el.btnTranslate) {
+    const updateTranslateUi = () => {
+      el.btnTranslate.setAttribute('aria-pressed', translateVisible ? 'true' : 'false');
+      el.iconTranslateOn.hidden = !translateVisible;
+      el.iconTranslateOff.hidden = translateVisible;
+      el.wrapper.classList.toggle('hide-translation', !translateVisible);
+    };
+    el.btnTranslate.addEventListener('click', () => {
+      translateVisible = !translateVisible;
+      updateTranslateUi();
+    });
+    updateTranslateUi();
+  }
 
   // メディアセッション(対応端末ではロック画面の操作も LAN 側へ送る)
   if ('mediaSession' in navigator) {
@@ -628,18 +866,11 @@
   };
 
   // 見た目の更新ループ(100ms)と、接続が黙って死んだ時の再接続
-  let lastVisualTick = 0;
   setInterval(() => {
     updateProgress();
     updateLyricsActive();
     if (wsOpen && lastMessageAt && Date.now() - lastMessageAt > 45000) {
       try { socket.close(); } catch { /* ignore */ }
-    }
-    const now = Date.now();
-    if (now - lastVisualTick >= 1000) {
-      lastVisualTick = now;
-      const d = new Date();
-      el.remoteClock.textContent = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     }
   }, 100);
 

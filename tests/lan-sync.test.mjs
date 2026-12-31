@@ -327,6 +327,144 @@ test('background LAN ハブ: 設定・接続・状態送信・操作転送・切
   }
 });
 
+test('background LAN ハブ: nudge / hello から取得したサーバーURLをstatusへ反映 / fetch失敗時でもWS接続ならonline', async () => {
+  MockWebSocket.instances = [];
+  const settings = {
+    [LAN_SYNC_ENABLED_KEY]: false,
+    [LAN_SYNC_PORT_KEY]: 17890,
+  };
+  const sentToTabs = [];
+  const api = {
+    runtime: { lastError: undefined },
+    storage: {
+      local: {
+        get(keys, cb) {
+          const out = {};
+          for (const key of keys) if (key in settings) out[key] = settings[key];
+          cb(out);
+        },
+      },
+    },
+    tabs: {
+      query(_info, cb) { cb([{ id: 7, active: true, url: 'https://music.youtube.com/watch?v=x' }]); },
+      sendMessage(tabId, message, cb) { sentToTabs.push({ tabId, message }); cb?.({ ok: true }); },
+    },
+  };
+
+  // fetch は全て失敗（ブラウザがループバックをブロックした想定）
+  const failingFetchFn = async () => { throw new Error('net::ERR_BLOCKED_BY_CLIENT'); };
+
+  // WS hello に urls を含む
+  const hub = createLanSyncHub({
+    api,
+    WebSocketImpl: MockWebSocket,
+    fetchFn: failingFetchFn,
+    logger: { debug() {} },
+    healthTimeoutMs: 100,
+  });
+  try {
+    // 無効の時は nudge でもソケットを開かない
+    hub.nudge();
+    assert.equal(MockWebSocket.instances.length, 0);
+
+    settings[LAN_SYNC_ENABLED_KEY] = true;
+    settings[LAN_SYNC_PORT_KEY] = 18000;
+    hub.handleStorageChange({
+      [LAN_SYNC_ENABLED_KEY]: { newValue: true },
+      [LAN_SYNC_PORT_KEY]: { newValue: 18000 },
+    }, 'local');
+    assert.equal(MockWebSocket.instances.length, 1);
+
+    const ws = MockWebSocket.instances[0];
+    // open -> hello はサーバーからの実際の流れ
+    ws.emit('open');
+    await tick();
+    // hello を受信：サーバー側から urls を貰った扱い
+    ws.emit('message', { data: JSON.stringify({
+      type: 'hello',
+      role: 'extension',
+      port: 18000,
+      urls: ['http://127.0.0.1:18000/', 'http://localhost:18000/'],
+      serverTime: Date.now(),
+    }) });
+
+    const status = await hub.getStatus();
+    assert.equal(status.enabled, true);
+    assert.equal(status.connected, true);
+    assert.equal(status.wsConnected, true);
+    // fetch は失敗しているが WS 接続済みなので serverRunning は true
+    assert.equal(status.serverRunning, true);
+    assert.deepEqual(status.urls, ['http://127.0.0.1:18000/', 'http://localhost:18000/']);
+    // fetch 失敗は lastError/fetchError に記録
+    assert.ok(status.fetchError);
+
+    // nudge は既に接続済みなら再接続しない
+    const beforeInstances = MockWebSocket.instances.length;
+    hub.nudge();
+    assert.equal(MockWebSocket.instances.length, beforeInstances);
+  } finally {
+    hub.dispose();
+  }
+});
+
+test('LAN サーバー: フォントルートは woff2 を配信する', async () => {
+  const server = createLanServer({ port: 0, host: '127.0.0.1', quiet: true });
+  try {
+    const { port } = await server.ready;
+    const fonts = [
+      '/fonts/sf-pro-display-regular.woff2',
+      '/fonts/sf-pro-display-bold.woff2',
+      '/fonts/dm-sans-latin.woff2',
+      '/fonts/InterVariable.woff2',
+      '/fonts/PretendardVariable.woff2',
+    ];
+    for (const file of fonts) {
+      const res = await fetch(`http://127.0.0.1:${port}${file}`);
+      assert.equal(res.status, 200, file);
+      assert.equal(res.headers.get('content-type'), 'font/woff2', file);
+      const body = await res.arrayBuffer();
+      assert.ok(body.byteLength > 1000, `${file} body too small`);
+    }
+    // 存在しないパスは 404
+    assert.equal((await fetch(`http://127.0.0.1:${port}/fonts/nope.woff2`)).status, 404);
+  } finally {
+    await server.close();
+  }
+});
+
+test('リモートUI: 拡張と同じApple Music風DOM構造とID/クラスが存在する', () => {
+  const html = read('src/lan/remote.html');
+  const css = read('src/lan/remote.css');
+  const remote = read('src/lan/remote.js');
+
+  for (const id of [
+    'ytm-custom-bg', 'ytm-fluid-bg', 'ytm-custom-wrapper', 'ytm-custom-left-col',
+    'ytm-artwork-container', 'art-glow', 'art', 'ytm-custom-title', 'ytm-custom-artist',
+    'ytm-custom-album', 'my-lyrics-container', 'lyrics-list', 'lyrics-empty',
+    'scrubber', 'progress', 'progress-fill', 'time-current', 'time-remaining',
+    'btn-shuffle', 'btn-prev', 'btn-toggle', 'btn-next', 'btn-mute',
+    'icon-play', 'icon-pause', 'volume-wrap', 'volume',
+    'btn-fullscreen', 'btn-translate',
+    'sync-status', 'sync-label', 'offline-banner', 'offline-text', 'toast',
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `html: ${id}`);
+  }
+  for (const cls of [
+    'ytm-artwork-glow', 'ytm-artwork-main', 'bc-scrubber', 'bc-scrubber-hit',
+    'bc-scrubber-track', 'bc-scrubber-fill', 'bc-transport', 'bc-transport-toggle',
+    'bc-transport-skip', 'bc-transport-play', 'bc-corner', 'bc-corner-btn',
+    'bc-volume-slider', 'bc-lyrics-empty', 'bc-lyrics-empty-title', 'bc-toast',
+    'bc-lan-status', 'bc-lan-dot', 'lan-offline', 'bc-wave',
+  ]) {
+    assert.ok(html.includes(`class="${cls}`) || html.includes(`class="${cls}`) || css.includes(`.${cls}`), `css/html: ${cls}`);
+  }
+  // テキストは必ず textContent 経由（innerHTML は使わない）
+  assert.doesNotMatch(remote, /\.innerHTML\s*=/);
+  // WS スナップショット処理を保持し、hello -> request_state ループを作らない
+  assert.match(remote, /msg\.type === 'snapshot'/);
+  assert.doesNotMatch(remote, /msg\.type === 'hello'[\s\S]{0,300}request_state/);
+});
+
 test('コンテンツ側 LAN 同期: 累積 duration を補正した状態と操作', async () => {
   const source = read('src/js/module/lan-sync.js');
   let runtimeListener = null;

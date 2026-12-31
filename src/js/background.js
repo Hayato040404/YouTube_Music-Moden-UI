@@ -55,11 +55,25 @@ void nowPlayingPoller.restore();
 const lanSyncHub = createLanSyncHub({ api: chrome });
 void lanSyncHub.restore();
 
+// MV3 の service worker は約 30 秒で休止する。LAN 同期が有効なのに
+// 接続が切れたまま休止すると、サーバーを後から起動しても誰も繋ぎ直さない。
+// 30 秒ごとの alarm で起きて nudge し、休止中でも再接続できるようにする。
+const LAN_SYNC_ALARM = 'ytm-lan-sync-keepalive';
+const ensureLanSyncAlarm = () => {
+  try { chrome.alarms?.create?.(LAN_SYNC_ALARM, { periodInMinutes: 0.5 }); } catch { /* ignore */ }
+};
+ensureLanSyncAlarm();
+chrome.alarms?.onAlarm?.addListener((alarm) => {
+  if (alarm?.name !== LAN_SYNC_ALARM) return;
+  lanSyncHub.nudge?.();
+});
+
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   if (changes.ytm_discord_enabled) void nowPlayingPoller.refreshSettings();
   if (changes.ytm_lan_sync_enabled || changes.ytm_lan_sync_port) {
     lanSyncHub.handleStorageChange(changes, area);
+    ensureLanSyncAlarm();
   }
   const credential = changes[CloudSync.CLOUD_STORAGE_KEY];
   const oldToken = credential?.oldValue?.recoveryToken;

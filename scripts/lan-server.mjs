@@ -25,6 +25,12 @@ const STATIC_FILES = {
   '/remote.html': ['remote.html', 'text/html; charset=utf-8'],
   '/remote.css': ['remote.css', 'text/css; charset=utf-8'],
   '/remote.js': ['remote.js', 'text/javascript; charset=utf-8'],
+  '/fonts/sf-pro-display-regular.woff2': ['../assets/fonts/sf-pro-display-regular.woff2', 'font/woff2'],
+  '/fonts/sf-pro-display-bold.woff2': ['../assets/fonts/sf-pro-display-bold.woff2', 'font/woff2'],
+  '/fonts/dm-sans-latin.woff2': ['../assets/fonts/dm-sans-latin.woff2', 'font/woff2'],
+  '/fonts/dm-sans-latin-ext.woff2': ['../assets/fonts/dm-sans-latin-ext.woff2', 'font/woff2'],
+  '/fonts/InterVariable.woff2': ['../assets/fonts/InterVariable.woff2', 'font/woff2'],
+  '/fonts/PretendardVariable.woff2': ['../assets/fonts/PretendardVariable.woff2', 'font/woff2'],
 };
 
 const MSG_MAX_BYTES = 1024 * 1024;
@@ -357,7 +363,15 @@ export const createLanServer = (options = {}) => {
       socket.on('error', cleanup);
 
       if (role === 'extension') {
-        safeSendJson(conn, { type: 'hello', role: 'extension', serverTime: Date.now() });
+        // 拡張側は fetch(/health) が Local Network Access で止まる環境がある。
+        // WebSocket が繋がった時点でサーバーは動いているので、URL も一緒に渡す。
+        safeSendJson(conn, {
+          type: 'hello',
+          role: 'extension',
+          port,
+          urls: urls.length ? urls : listLanUrls(port, host),
+          serverTime: Date.now(),
+        });
         safeSendJson(conn, { type: 'request_state' });
         broadcastPresence();
       } else {
@@ -379,6 +393,20 @@ export const createLanServer = (options = {}) => {
 
   const server = http.createServer(async (req, res) => {
     const method = req.method || 'GET';
+    // Chrome の Local Network Access は loopback への fetch に事前確認
+    // (OPTIONS + Access-Control-Request-Private-Network)を送ることがある。
+    if (method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+        'Access-Control-Allow-Headers': '*',
+        'Access-Control-Allow-Private-Network': 'true',
+        'Access-Control-Allow-Local-Network': 'true',
+        'Access-Control-Max-Age': '600',
+      });
+      res.end();
+      return;
+    }
     if (method !== 'GET' && method !== 'HEAD') {
       res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Method Not Allowed');
@@ -392,6 +420,8 @@ export const createLanServer = (options = {}) => {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
         'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Private-Network': 'true',
+        'Access-Control-Allow-Local-Network': 'true',
         'Content-Length': body.length,
       });
       res.end(method === 'HEAD' ? undefined : body);

@@ -7049,6 +7049,7 @@ let settingsSession = null;
 // 保存中にまた変わったら、終わってからもう一度保存する。
 const SETTINGS_AUTOSAVE_MS = 300;
 let settingsAutosaveTimer = null;
+let lanSyncStatusTimer = null;
 let settingsCommitInFlight = null;
 let settingsCommitAgain = false;
 let settingsResetInProgress = false;
@@ -7125,6 +7126,7 @@ function closeSettings({ saved = false } = {}) {
       return;
     }
   }
+  if (lanSyncStatusTimer) { clearTimeout(lanSyncStatusTimer); lanSyncStatusTimer = null; }
   ui.settings.classList.remove('active');
   document.getElementById('ui-lang-etc-menu')?.style.setProperty('display', 'none');
   const session = settingsSession;
@@ -8191,6 +8193,21 @@ function renderSettingsPanel() {
   if (lanSyncToggle) lanSyncToggle.checked = !!config.lanSyncEnabled;
   if (lanSyncPortInput) lanSyncPortInput.value = String(config.lanSyncPort || 17890);
   // サーバーから返る URL などは DOM の textContent で入れる(innerHTML にしない)
+  const lanStatusDetail = (res) => {
+    const raw = res && (res.lastError || res.fetchError || res.error);
+    return typeof raw === 'string' ? raw.slice(0, 160) : '';
+  };
+  const scheduleLanSyncPoll = () => {
+    if (lanSyncStatusTimer) clearTimeout(lanSyncStatusTimer);
+    lanSyncStatusTimer = null;
+    if (!ui.settings?.classList.contains('active')) return;
+    // 設定パネルを開いている間は接続状態を追いかける(サーバーを後から
+    // 起動した時や、拡張の再接続が終わった時に手動更新なしで反映する)。
+    lanSyncStatusTimer = setTimeout(() => {
+      lanSyncStatusTimer = null;
+      void refreshLanSyncStatus();
+    }, 2000);
+  };
   const refreshLanSyncStatus = async () => {
     const statusEl = document.getElementById('lan-sync-status');
     const urlsEl = document.getElementById('lan-sync-urls');
@@ -8201,21 +8218,21 @@ function renderSettingsPanel() {
       const res = typeof safeRuntimeSendMessage === 'function'
         ? await safeRuntimeSendMessage({ type: 'LAN_SYNC_GET_STATUS' })
         : null;
+      const detail = lanStatusDetail(res);
+      const withDetail = (text) => detail ? `${text} (${t('settings_lan_status_detail')}${detail})` : text;
       if (!res || !res.ok) {
-        statusEl.textContent = t('settings_lan_status_no_server');
-        return;
-      }
-      if (!res.enabled) {
+        statusEl.textContent = withDetail(t('settings_lan_status_no_server'));
+      } else if (!res.enabled) {
         statusEl.textContent = t('settings_lan_status_off');
       } else if (!res.serverRunning) {
-        statusEl.textContent = t('settings_lan_status_no_server');
+        statusEl.textContent = withDetail(t('settings_lan_status_no_server'));
       } else if (!res.connected) {
-        statusEl.textContent = t('settings_lan_status_waiting');
+        statusEl.textContent = withDetail(t('settings_lan_status_waiting'));
       } else {
         const remotes = Number(res.remotes) || 0;
         statusEl.textContent = `${t('settings_lan_status_connected')} (${remotes}台)`;
       }
-      if (urlsEl && res.serverRunning && Array.isArray(res.urls) && res.urls.length) {
+      if (urlsEl && res && res.serverRunning && Array.isArray(res.urls) && res.urls.length) {
         const frag = document.createDocumentFragment();
         const label = document.createElement('span');
         label.textContent = `${t('settings_lan_urls')}: `;
@@ -8233,6 +8250,8 @@ function renderSettingsPanel() {
       }
     } catch (e) {
       statusEl.textContent = t('settings_lan_status_no_server');
+    } finally {
+      scheduleLanSyncPoll();
     }
   };
   if (lanSyncToggle) {
