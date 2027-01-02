@@ -465,7 +465,7 @@ test('リモートUI: 拡張と同じApple Music風DOM構造とID/クラスが�
   assert.doesNotMatch(remote, /msg\.type === 'hello'[\s\S]{0,300}request_state/);
 });
 
-test('コンテンツ側 LAN 同期: 累積 duration を補正した状態と操作', async () => {
+test('コンテンツ側 LAN 同期: 曲ごとの duration の状態と操作', async () => {
   const source = read('src/js/module/lan-sync.js');
   let runtimeListener = null;
   let sent = [];
@@ -528,7 +528,7 @@ test('コンテンツ側 LAN 同期: 累積 duration を補正した状態と操
     getMetadata: () => ({ title: '曲名', artist: '歌手', album: 'アルバム', src: 'https://example.com/a.jpg' }),
     getCurrentVideoId: () => 'vid12345678',
     getCurrentPlaybackSeconds: () => Math.max(0, video.currentTime - effectiveOffset()),
-    getCurrentPlaybackDuration: () => Math.max(0, video.duration - effectiveOffset()),
+    getCurrentPlaybackDuration: () => video.duration,
     effectivePlaybackOffset: () => effectiveOffset(),
     lyricsData: [
       { time: 10, text: '一行目', translation: 'first line', duetSide: 'left' },
@@ -550,9 +550,9 @@ test('コンテンツ側 LAN 同期: 累積 duration を補正した状態と操
   assert.equal(state.track.id, 'vid12345678');
   assert.equal(state.artwork, 'https://example.com/a.jpg');
   assert.equal(state.isPlaying, true);
-  // 連続再生の累積 duration(420) から曲頭 180 を引いた 240 秒
+  // currentTime 210 から曲頭 180 を引いた 30 秒。duration は曲ごとの 420 秒
   assert.equal(state.positionSec, 30);
-  assert.equal(state.durationSec, 240);
+  assert.equal(state.durationSec, 420);
   assert.equal(state.syncOffsetMs, 250);
   assert.equal(state.lyrics.synced, true);
   assert.deepEqual(JSON.parse(JSON.stringify(state.lyrics.lines)), [
@@ -563,7 +563,7 @@ test('コンテンツ側 LAN 同期: 累積 duration を補正した状態と操
   assert.equal(await sync.executeCommand({ command: 'seek', value: 12 }), true);
   assert.equal(video.currentTime, 192);
   assert.equal(await sync.executeCommand({ command: 'seek', value: 9999 }), true);
-  assert.equal(video.currentTime, 420); // 曲内 240 + offset 180
+  assert.equal(video.currentTime, 600); // 曲内 420 + offset 180
   assert.equal(await sync.executeCommand({ command: 'volume', value: 0.3 }), true);
   assert.ok(controlsCalls.includes('volume:0.3'));
   assert.equal(await sync.executeCommand({ command: 'mute', value: true }), true);

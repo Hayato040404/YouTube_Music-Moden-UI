@@ -62,7 +62,7 @@
     muted: false,
     playbackRate: 1,
     syncOffsetMs: 0,
-    lyrics: { synced: false, lines: [] },
+    lyrics: { synced: false, lines: [], ttml: '' },
   };
   let baseAt = performance.now();
   let trackKey = '';
@@ -166,179 +166,138 @@
     return Math.max(0, pos);
   };
 
-  // ── 背景のメッシュ(拡張の FluidBg と同じ考え方の簡易 2D 版) ──
-  const MeshBg = (() => {
-    const GRID = 4;
-    const SIDE = GRID * 3;
-    const FALLBACK = Array.from({ length: GRID * GRID }, () => [52, 52, 56]);
-    const BLOBS = Array.from({ length: GRID * GRID }, (_, i) => {
-      const row = Math.floor(i / GRID);
-      const col = i % GRID;
-      const spread = (n) => -0.1 + ((n + 0.5) / GRID) * 1.2;
-      const seed = (n) => ((Math.sin(i * 12.9898 + n * 78.233) * 43758.5453) % 1 + 1) % 1;
-      return {
-        x: spread(GRID - 1 - row),
-        y: spread(col),
-        phase: [seed(1), seed(2), seed(3)].map((v) => v * Math.PI * 2),
-        speed: [0.07 + seed(4) * 0.06, 0.06 + seed(5) * 0.06, 0.05 + seed(6) * 0.04],
-      };
+  // ── 背景(拡張機能と同じ FluidBg / MeshBackdrop をそのまま使う) ──
+  // fluid-bg.js が #ytm-fluid-bg canvas を作って el.bg の先頭に置く。
+  // HTML にあるプレースホルダは同じ ID が二重にならないよう外す。
+  if (el.canvas) el.canvas.remove();
+
+  const syncFluidBg = () => {
+    if (typeof FluidBg === 'undefined' || !el.bg) return;
+    FluidBg.update({
+      show: true,
+      animate: state.isPlaying && !document.hidden,
+      host: el.bg,
     });
+  };
 
-    const canvas = el.canvas;
-    const ctx = canvas ? canvas.getContext('2d') : null;
-    let cells = FALLBACK;
-    let fromCells = FALLBACK;
-    let toCells = FALLBACK;
-    let fadeStart = -Infinity;
-    let hasPalette = false;
-    let rafId = 0;
-    let lastFrame = 0;
-    let sampleToken = 0;
-    let width = 0;
-    let height = 0;
-    let dpr = 1;
-
-    const shape = ([r, g, b]) => {
-      const gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      const sat = [r, g, b].map((v) => gray + (v - gray) * 1.3);
-      const lum = gray / 255;
-      const k = lum > 0.38 ? 0.38 / lum : 1;
-      return sat.map((v) => Math.round(Math.min(255, Math.max(0, v * k))));
+  const sampleArtwork = (artUrl) => {
+    if (typeof FluidBg === 'undefined' || !artUrl) return;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if ((el.art.dataset.src || '') !== artUrl) return;
+      try { FluidBg.setArtwork(img); } catch { /* ignore */ }
     };
+    img.src = artUrl;
+  };
 
-    const extractPalette = (img) => {
-      const sample = document.createElement('canvas');
-      sample.width = SIDE;
-      sample.height = SIDE;
-      const sctx = sample.getContext('2d', { willReadFrequently: true });
-      if (!sctx) return null;
-      sctx.drawImage(img, 0, 0, SIDE, SIDE);
-      const data = sctx.getImageData(0, 0, SIDE, SIDE).data;
-      const out = new Array(GRID * GRID);
-      for (let row = 0; row < GRID; row++) {
-        for (let col = 0; col < GRID; col++) {
-          let r = 0; let g = 0; let b = 0; let n = 0;
-          for (let dy = 0; dy < 3; dy++) {
-            for (let dx = 0; dx < 3; dx++) {
-              const x = col * 3 + dx;
-              const y = row * 3 + dy;
-              const o = (y * SIDE + x) * 4;
-              r += data[o]; g += data[o + 1]; b += data[o + 2]; n += 1;
-            }
-          }
-          // 4 分の 1 回転させて「ぼかした鏡」に見えないようにする
-          out[col * GRID + (GRID - 1 - row)] = shape([r / n, g / n, b / n]);
+  // ── 歌詞(拡張の BitChord 表示と同じ <am-lyrics> を使う) ──
+  const LYRIC_FONT = "'BitChord SF Pro Display', 'DM Sans', system-ui, sans-serif";
+  const AM_HIDE_FOOTER = '.lyrics-footer { visibility: hidden !important; pointer-events: none !important; }';
+  const AM_FAR_LINES =
+    '.lyrics-line:not(.active):not(.pre-active):not(.lyrics-activest):not(.post-active-line):not(.next-active-line)' +
+    ':not(.prev-2):not(.prev-3):not(.next-2):not(.next-3):not(.lyrics-gap) { opacity: 0.46; }';
+  const AM_FULL_SIZE =
+    ':host([data-full]) .lyrics-container { --lyplus-font-size-base: var(--bitchord-lyric-size, 34px);' +
+    ' --am-lyrics-line-height: 1.2; --am-lyrics-line-spacing: calc(var(--bitchord-lyric-size, 34px) * 0.7);' +
+    ' --lyrics-scroll-padding-top: 30%; --am-lyrics-inline-padding: 0px; }';
+
+  let amHost = null;
+  let amTtml = '';
+  let amFadeBound = false;
+  let syncTranslateUi = null;
+
+  const applyAmShadowStyles = () => {
+    if (!amHost) return;
+    Promise.resolve(amHost.updateComplete).then(() => {
+      const root = amHost.shadowRoot;
+      if (!root) return;
+      if (!root._bcStyled) {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(AM_HIDE_FOOTER + AM_FAR_LINES + AM_FULL_SIZE);
+        root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+        root._bcStyled = true;
+      }
+      if (!amFadeBound) {
+        const scroller = root.querySelector('.lyrics-container');
+        if (scroller) {
+          amFadeBound = true;
+          const fade = () => {
+            el.lyricsScroller.style.setProperty('--lyrics-top-fade', `${Math.min(scroller.scrollTop, 80)}px`);
+          };
+          fade();
+          scroller.addEventListener('scroll', fade, { passive: true });
         }
       }
-      return out;
-    };
-
-    const resize = () => {
-      if (!canvas || !ctx) return;
-      dpr = Math.min(2, window.devicePixelRatio || 1);
-      width = window.innerWidth;
-      height = window.innerHeight;
-      canvas.width = Math.max(1, Math.round(width * dpr));
-      canvas.height = Math.max(1, Math.round(height * dpr));
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-
-    const draw = (now) => {
-      if (!ctx || !width || !height) return;
-      const t = now / 1000;
-      const fade = Math.max(0, Math.min(1, (now - fadeStart) / 1200));
-      const ease = 1 - Math.pow(1 - fade, 3);
-      const current = cells.map((c, i) => {
-        const a = fromCells[i] || FALLBACK[i];
-        const b = toCells[i] || c;
-        return [0, 1, 2].map((j) => a[j] + (b[j] - a[j]) * ease);
-      });
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.fillStyle = '#343438';
-      ctx.fillRect(0, 0, width, height);
-      ctx.globalCompositeOperation = 'lighter';
-      const side = Math.max(width, height);
-      for (let i = 0; i < BLOBS.length; i++) {
-        const blob = BLOBS[i];
-        const x = (blob.x + 0.16 * Math.sin(t * blob.speed[0] + blob.phase[0])) * width;
-        const y = (blob.y + 0.2 * Math.cos(t * blob.speed[1] + blob.phase[1])) * height;
-        const z = 0.62 * (0.85 + 0.2 * Math.sin(t * blob.speed[2] + blob.phase[2]));
-        const radius = Math.max(24, z * side);
-        const [r, g, b] = current[i];
-        const grad = ctx.createRadialGradient(x, y, 0, x, y, radius);
-        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.82)`);
-        grad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.34)`);
-        grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-        ctx.beginPath();
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalCompositeOperation = 'source-over';
-    };
-
-    const loop = (now) => {
-      rafId = 0;
-      if (!hasPalette || document.hidden) return;
-      if (now - lastFrame < 1000 / 30) {
-        rafId = requestAnimationFrame(loop);
-        return;
-      }
-      lastFrame = now;
-      draw(now);
-      rafId = requestAnimationFrame(loop);
-    };
-
-    const start = () => {
-      if (!ctx || !canvas || !hasPalette) return;
-      if (!width || !height) resize();
-      if (reducedMotion()) {
-        draw(performance.now());
-        return;
-      }
-      if (!rafId) rafId = requestAnimationFrame(loop);
-    };
-
-    const clear = () => {
-      sampleToken += 1;
-      hasPalette = false;
-      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
-      el.bg.classList.remove('mesh-ready');
-    };
-
-    const sample = (artUrl) => {
-      if (!ctx || !canvas || !artUrl) { clear(); return; }
-      const token = ++sampleToken;
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        if (token !== sampleToken) return;
-        let next = null;
-        try { next = extractPalette(img); } catch { next = null; }
-        if (!next) { clear(); return; }
-        fromCells = cells;
-        toCells = next;
-        cells = next;
-        fadeStart = performance.now();
-        hasPalette = true;
-        resize();
-        el.bg.classList.add('mesh-ready');
-        start();
-      };
-      img.onerror = () => { if (token === sampleToken) clear(); };
-      img.src = artUrl;
-    };
-
-    window.addEventListener('resize', () => {
-      if (!hasPalette) return;
-      resize();
-      draw(performance.now());
     });
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && hasPalette) start();
-    });
+  };
 
-    return { sample, clear };
-  })();
+  const ensureAmHost = () => {
+    if (typeof customElements === 'undefined' || !customElements.get('am-lyrics')) return null;
+    if (amHost) return amHost;
+    const host = document.createElement('am-lyrics');
+    host.interpolate = true;
+    host.autoScroll = true;
+    host.highlightColor = '#ffffff';
+    host.fontFamily = LYRIC_FONT;
+    host.className = 'bc-am-lyrics';
+    host.setAttribute('data-full', '');
+    host.addEventListener('line-click', (event) => {
+      const detail = event?.detail;
+      const ts = typeof detail === 'number' ? detail : detail?.timestamp;
+      if (typeof ts === 'number') {
+        const offsetSec = (Number(state.syncOffsetMs) || 0) / 1000;
+        seekTo(ts / 1000 - offsetSec);
+      }
+    });
+    el.lyricsScroller.appendChild(host);
+    amHost = host;
+    applyAmShadowStyles();
+    return amHost;
+  };
+
+  const updateAmLyrics = (ttml) => {
+    if (ttml) {
+      const host = ensureAmHost();
+      if (host) {
+        if (amTtml !== ttml) {
+          amTtml = ttml;
+          host.ttml = ttml;
+          applyAmShadowStyles();
+          // 接続直後の空 TTML 取得と競合して読み込みが止まる時があるので、
+          // 拡張のブリッジと同じく、プロパティが入ったのを見て一度だけやり直す。
+          setTimeout(() => {
+            if (!host.isConnected || host.ttml !== ttml || host.lyrics) return;
+            try { host.fetchLyrics?.(); } catch { /* ignore */ }
+          }, 0);
+        }
+        el.lyricsScroller.classList.add('am-mode');
+        el.lyricsScroller.classList.remove('is-empty');
+        el.lyricsEmpty.hidden = true;
+        syncTranslateUi?.();
+        return true;
+      }
+    }
+    if (amHost) {
+      try { amHost.remove(); } catch { /* ignore */ }
+      amHost = null;
+      amFadeBound = false;
+    }
+    amTtml = '';
+    el.lyricsScroller.classList.remove('am-mode');
+    return false;
+  };
+
+  const syncAm = () => {
+    if (!amHost) return;
+    const pos = getPosition() + (Number(state.syncOffsetMs) || 0) / 1000;
+    const ms = Math.max(0, Math.round(pos * 1000));
+    const paused = !state.isPlaying || document.hidden;
+    try {
+      amHost.paused = paused;
+      amHost.currentTime = ms;
+    } catch { /* ignore */ }
+  };
 
   // ── 状態の描画 ──
   const updateTrack = (prevTrack) => {
@@ -371,22 +330,14 @@
         el.artContainer.classList.remove('no-art');
         el.art.src = artUrl;
         el.artGlow.src = artUrl;
-        el.bg.classList.remove('no-art');
-        el.bg.style.setProperty('--bg-art', `url(${JSON.stringify(artUrl)})`);
         el.art.onerror = () => {
           el.artContainer.classList.add('no-art');
-          el.bg.classList.add('no-art');
-          el.bg.style.setProperty('--bg-art', 'none');
-          MeshBg.clear();
         };
-        MeshBg.sample(artUrl);
+        sampleArtwork(artUrl);
       } else {
         el.art.removeAttribute('src');
         el.artGlow.removeAttribute('src');
         el.artContainer.classList.add('no-art');
-        el.bg.classList.add('no-art');
-        el.bg.style.setProperty('--bg-art', 'none');
-        MeshBg.clear();
       }
     }
   };
@@ -398,6 +349,7 @@
     el.btnToggle.setAttribute('aria-label', playing ? '一時停止' : '再生');
     if (playing) el.wrapper.removeAttribute('data-paused');
     else el.wrapper.setAttribute('data-paused', '');
+    syncFluidBg();
   };
 
   const updateVolumeUi = () => {
@@ -446,11 +398,16 @@
   };
 
   const updateLyrics = () => {
+    const ttml = state.lyrics && typeof state.lyrics.ttml === 'string' ? state.lyrics.ttml : '';
+    const useAm = updateAmLyrics(ttml);
     const lines = buildLyrics();
     const synced = !!(state.lyrics && state.lyrics.synced) || lines.some((l) => l.t !== null);
     const textSize = lines.reduce((n, l) => n + l.text.length + l.tr.length, 0);
     const signature = `${lines.length}:${textSize}:${lines[0]?.text || ''}:${lines[lines.length - 1]?.text || ''}:${synced ? 1 : 0}`;
-    if (signature === lyricSignature) return;
+    if (signature === lyricSignature) {
+      syncAm();
+      return;
+    }
     lyricSignature = signature;
     lyricLines = lines;
     lyricSynced = synced;
@@ -487,6 +444,11 @@
     });
     el.lyricsList.appendChild(frag);
     el.lyricsScroller.scrollTop = 0;
+    if (useAm) {
+      el.lyricsEmpty.hidden = true;
+      el.lyricsScroller.classList.add('am-mode');
+    }
+    syncAm();
   };
 
   const applyState = (next) => {
@@ -510,7 +472,8 @@
       lyrics: next.lyrics && typeof next.lyrics === 'object' ? {
         synced: next.lyrics.synced === true,
         lines: Array.isArray(next.lyrics.lines) ? next.lyrics.lines : [],
-      } : { synced: false, lines: [] },
+        ttml: typeof next.lyrics.ttml === 'string' ? next.lyrics.ttml : '',
+      } : { synced: false, lines: [], ttml: '' },
     };
     baseAt = performance.now();
     if (!dragging) dragFraction = 0;
@@ -556,6 +519,10 @@
   };
 
   const updateLyricsActive = (force = false) => {
+    if (el.lyricsScroller.classList.contains('am-mode')) {
+      syncAm();
+      return;
+    }
     const pos = getPosition();
     const idx = findActiveIndex(pos);
     if (idx === activeIndex) {
@@ -670,6 +637,11 @@
     manualScrollUntil = performance.now() + 4200;
     needsResnap = true;
   };
+  const updateLyricsTopFade = () => {
+    el.lyricsScroller.style.setProperty('--lyrics-top-fade', `${Math.min(el.lyricsScroller.scrollTop, 80)}px`);
+  };
+  el.lyricsScroller.addEventListener('scroll', updateLyricsTopFade, { passive: true });
+  updateLyricsTopFade();
   el.lyricsScroller.addEventListener('wheel', scrollerManualInterrupt, { passive: true });
   el.lyricsScroller.addEventListener('touchstart', scrollerManualInterrupt, { passive: true });
   el.lyricsScroller.addEventListener('keydown', (ev) => {
@@ -766,12 +738,21 @@
   }
   if (el.btnTranslate) {
     const updateTranslateUi = () => {
-      el.btnTranslate.setAttribute('aria-pressed', translateVisible ? 'true' : 'false');
-      el.iconTranslateOn.hidden = !translateVisible;
-      el.iconTranslateOff.hidden = translateVisible;
-      el.wrapper.classList.toggle('hide-translation', !translateVisible);
+      const on = amHost && typeof amHost.showTranslation === 'boolean' ? amHost.showTranslation : translateVisible;
+      el.btnTranslate.setAttribute('aria-pressed', on ? 'true' : 'false');
+      el.iconTranslateOn.hidden = !on;
+      el.iconTranslateOff.hidden = on;
+      el.wrapper.classList.toggle('hide-translation', !on);
     };
+    syncTranslateUi = updateTranslateUi;
     el.btnTranslate.addEventListener('click', () => {
+      if (amHost) {
+        if (typeof amHost.toggleTranslation === 'function') void amHost.toggleTranslation();
+        else amHost.showTranslation = !amHost.showTranslation;
+        translateVisible = !!amHost.showTranslation;
+        updateTranslateUi();
+        return;
+      }
       translateVisible = !translateVisible;
       updateTranslateUi();
     });
@@ -869,6 +850,7 @@
   // 見た目の更新ループ(100ms)と、接続が黙って死んだ時の再接続
   setInterval(() => {
     updateProgress();
+    syncAm();
     updateLyricsActive();
     if (wsOpen && lastMessageAt && Date.now() - lastMessageAt > 45000) {
       try { socket.close(); } catch { /* ignore */ }
@@ -876,6 +858,7 @@
   }, 100);
 
   document.addEventListener('visibilitychange', () => {
+    syncFluidBg();
     if (document.visibilityState === 'visible') {
       if (wsOpen) send({ type: 'request_state' });
       else if (!reconnectTimer) connect();
@@ -886,5 +869,6 @@
   updateTrack('');
   updateVolumeUi();
   updatePlayUi();
+  syncFluidBg();
   connect();
 })();

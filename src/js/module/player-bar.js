@@ -498,10 +498,13 @@ const PlayerBar = (() => {
   // lyrics-ui から受け取るもの(configure)
   //  offset      … 曲の始まった video 時刻。YTM は連続再生で video の時刻を
   //                0 に戻さないことがあるので、曲内の時刻はこれを引いて出す
+  //  duration    … 曲ごとの長さ。video.duration は連続再生で次の曲のバッファ
+  //                分まで伸びるので、分かっていればこちらを使う
   //  canMinimize … ▼(プレイヤーを畳む)を出せるか
   //  minimize    … ▼ を押した時
   const hooks = {
     offset: () => 0,
+    duration: null,
     canMinimize: () => false,
     minimize: () => { },
   };
@@ -521,7 +524,14 @@ const PlayerBar = (() => {
   const readTimes = () => {
     const v = getVideo();
     const off = currentOffset();
-    const dur = v && Number.isFinite(v.duration) ? Math.max(0, v.duration - off) : 0;
+    let dur = 0;
+    if (typeof hooks.duration === 'function') {
+      const hooked = Number(hooks.duration());
+      dur = Number.isFinite(hooked) && hooked > 0 ? hooked : 0;
+    } else if (v && Number.isFinite(v.duration)) {
+      // 橋渡しが無い時だけ生の duration に落とす(テスト・単体利用)
+      dur = Math.max(0, v.duration);
+    }
     const cur = v ? Math.min(dur || Infinity, Math.max(0, v.currentTime - off)) : 0;
     return { v, off, dur, cur };
   };
@@ -907,7 +917,7 @@ const PlayerBar = (() => {
 
   const configure = (opts) => {
     if (!opts) return;
-    for (const key of ['offset', 'canMinimize', 'minimize']) {
+    for (const key of ['offset', 'duration', 'canMinimize', 'minimize']) {
       if (typeof opts[key] === 'function') hooks[key] = opts[key];
     }
   };

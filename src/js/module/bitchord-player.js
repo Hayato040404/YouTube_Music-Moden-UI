@@ -265,6 +265,7 @@ const BitChordPlayer = (() => {
     onOpenReplay,
     onSyncQueue,
     getPlaybackOffset,
+    getPlaybackDuration,
   }) => {
     let panel = 'lyrics'; // 'lyrics' | 'queue' | null
     let draggingFraction = null;
@@ -272,17 +273,21 @@ const BitChordPlayer = (() => {
     let rafId = 0;
 
     // YTM の連続再生では曲が変わっても video.currentTime が 0 に戻らず、
-    // そのまま進み続けることがある。さらに duration も前の曲のぶんが足された
-    // 累積値になる(3分の曲の次に4分の曲が来ると 7:00)。歌詞側と同じ
-    // 「この曲が始まった video 時刻」を引いて、経過時間と曲の長さの両方を
-    // 曲内の値にする。
+    // そのまま進み続けることがある。また video.duration は曲ごとの長さでは
+    // なく、先読みした次の曲の分まで伸びる。歌詞側と同じ「この曲が始まった
+    // video 時刻」を引くのは経過時間だけで、曲の長さは歌詞側の曲別 duration
+    // (getPlaybackDuration)を使う。
     const playbackOffset = (v) => {
       const wanted = Number(typeof getPlaybackOffset === 'function' ? getPlaybackOffset() : 0) || 0;
       return (v && wanted > 0 && v.currentTime < wanted) ? 0 : wanted;
     };
     const localDuration = (v) => {
+      if (typeof getPlaybackDuration === 'function') {
+        const bridged = Number(getPlaybackDuration());
+        return Number.isFinite(bridged) && bridged > 0 ? bridged : 0;
+      }
       if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return 0;
-      return Math.max(0, v.duration - playbackOffset(v));
+      return v.duration;
     };
 
     wrapper.setAttribute('data-full-screen', '');
@@ -569,13 +574,12 @@ const BitChordPlayer = (() => {
     });
     const seekToFraction = (frac) => {
       const v = document.querySelector('video');
-      if (v && Number.isFinite(v.duration) && v.duration > 0) {
-        // duration も連続再生では累積するので、曲内の長さへ直してから
-        // この曲が始まった video 時刻を足す。
-        const off = playbackOffset(v);
-        const dur = localDuration(v);
-        if (dur > 0) v.currentTime = Math.min(dur, Math.max(0, frac * dur)) + off;
-      }
+      if (!v) return;
+      // 曲内の長さは曲別 duration。曲内の位置へ直してから
+      // この曲が始まった video 時刻を足す。
+      const off = playbackOffset(v);
+      const dur = localDuration(v);
+      if (dur > 0) v.currentTime = Math.min(dur, Math.max(0, frac * dur)) + off;
     };
     const endDrag = (e, commit) => {
       if (draggingFraction === null) return;
@@ -588,7 +592,7 @@ const BitChordPlayer = (() => {
     hitArea.addEventListener('pointercancel', (e) => endDrag(e, false));
     hitArea.addEventListener('keydown', (e) => {
       const v = document.querySelector('video');
-      if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
+      if (!v) return;
       const off = playbackOffset(v);
       const dur = localDuration(v);
       if (!(dur > 0)) return;
@@ -864,7 +868,7 @@ const BitChordPlayer = (() => {
 
       if (v) {
         const off = playbackOffset(v);
-        // 連続再生では duration も累積する。曲頭の offset を引いた曲内の長さを使う。
+        // duration は曲ごとの長さのまま。曲内の長さとして使う。
         const duration = localDuration(v);
         const rawTime = draggingFraction !== null
           ? draggingFraction * duration

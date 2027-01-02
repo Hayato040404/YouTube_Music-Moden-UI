@@ -25,6 +25,8 @@ const STATIC_FILES = {
   '/remote.html': ['remote.html', 'text/html; charset=utf-8'],
   '/remote.css': ['remote.css', 'text/css; charset=utf-8'],
   '/remote.js': ['remote.js', 'text/javascript; charset=utf-8'],
+  '/fluid-bg.js': ['../js/module/fluid-bg.js', 'text/javascript; charset=utf-8'],
+  '/am-lyrics.js': ['../js/vendor/am-lyrics.js', 'text/javascript; charset=utf-8'],
   '/fonts/sf-pro-display-regular.woff2': ['../assets/fonts/sf-pro-display-regular.woff2', 'font/woff2'],
   '/fonts/sf-pro-display-bold.woff2': ['../assets/fonts/sf-pro-display-bold.woff2', 'font/woff2'],
   '/fonts/dm-sans-latin.woff2': ['../assets/fonts/dm-sans-latin.woff2', 'font/woff2'],

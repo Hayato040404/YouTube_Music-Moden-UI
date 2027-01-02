@@ -61,6 +61,36 @@
     return 0;
   };
 
+  // 拡張機能が曲ごとに保存している歌詞の遅延(ms)。config.syncOffset がまだ
+  // 今の曲へ戻っていない時でも、保存マップから直接読んで LAN 側へ届ける。
+  const getSyncOffsetMsSafe = (videoId) => {
+    try {
+      if (typeof lyricOffsetsByTrack === 'object' && lyricOffsetsByTrack) {
+        let key = '';
+        try {
+          if (typeof getLyricOffsetTrackKey === 'function') key = String(getLyricOffsetTrackKey() || '');
+        } catch { /* ignore */ }
+        if (key && Object.prototype.hasOwnProperty.call(lyricOffsetsByTrack, key)) {
+          const saved = Number(lyricOffsetsByTrack[key]);
+          if (Number.isFinite(saved) && saved !== 0) return saved;
+        }
+        if (videoId) {
+          const videoKey = `video:${videoId}`;
+          if (Object.prototype.hasOwnProperty.call(lyricOffsetsByTrack, videoKey)) {
+            const saved = Number(lyricOffsetsByTrack[videoKey]);
+            if (Number.isFinite(saved) && saved !== 0) return saved;
+          }
+        }
+      }
+    } catch { /* ignore */ }
+    try {
+      if (typeof config !== 'undefined' && config && Number.isFinite(Number(config.syncOffset))) {
+        return Number(config.syncOffset);
+      }
+    } catch { /* ignore */ }
+    return 0;
+  };
+
   const getPositionSafe = (video) => {
     try {
       if (typeof getCurrentPlaybackSeconds === 'function') {
@@ -77,14 +107,52 @@
     try {
       if (typeof getCurrentPlaybackDuration === 'function') {
         const d = Number(getCurrentPlaybackDuration());
-        if (Number.isFinite(d) && d > 0) return d;
+        // 曲別 duration がまだ分からない時に累積した video.duration へ
+        // 落ちると、バーや外部へ誤った長さを送ってしまう。
+        return Number.isFinite(d) && d > 0 ? d : 0;
       }
     } catch { /* ignore */ }
     if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return 0;
-    return Math.max(0, video.duration - getOffsetSafe(video));
+    return video.duration;
   };
 
-  const buildLyricsState = () => {
+  // TTML は大きいので、曲・同期オフセット・元の歌詞が変わった時だけ作る。
+  let ttmlCacheKey = '';
+  let ttmlCacheValue = '';
+  const MAX_TTML_CHARS = 400000;
+  const buildTtml = (videoId, offsetMs) => {
+    try {
+      const builder = globalThis.YTMImmersionBuildLanTtml;
+      if (typeof builder !== 'function') return '';
+      let rawLen = 0;
+      let rawHead = '';
+      try {
+        if (typeof lastRawLyricsText === 'string') {
+          rawLen = lastRawLyricsText.length;
+          rawHead = lastRawLyricsText.slice(0, 80);
+        }
+      } catch { /* ignore */ }
+      const offset = Number(offsetMs) || 0;
+      let count = 0;
+      let edge = '';
+      try {
+        if (Array.isArray(lyricsData) && lyricsData.length) {
+          count = lyricsData.length;
+          edge = `${lyricsData[0]?.text || ''}|${lyricsData[count - 1]?.text || ''}|${lyricsData[0]?.time ?? ''}`;
+        }
+      } catch { /* ignore */ }
+      const key = `${videoId}|${offset}|${count}|${edge}|${rawLen}|${rawHead}`;
+      if (key === ttmlCacheKey) return ttmlCacheValue;
+      const ttml = String(builder() || '');
+      ttmlCacheKey = key;
+      ttmlCacheValue = ttml.length > 0 && ttml.length <= MAX_TTML_CHARS ? ttml : '';
+      return ttmlCacheValue;
+    } catch {
+      return '';
+    }
+  };
+
+  const buildLyricsState = (videoId = '', syncOffsetMs = 0) => {
     const lines = [];
     let synced = false;
     let source = [];
@@ -110,7 +178,7 @@
       lines.push(item);
       if (lines.length >= 2000) break;
     }
-    return { synced, lines };
+    return { synced, lines, ttml: buildTtml(videoId, syncOffsetMs) };
   };
 
   const buildState = () => {
@@ -121,12 +189,7 @@
     if (!/^https?:\/\//i.test(artwork) && videoId) {
       artwork = `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`;
     }
-    let syncOffsetMs = 0;
-    try {
-      if (typeof config !== 'undefined' && config && Number.isFinite(Number(config.syncOffset))) {
-        syncOffsetMs = Number(config.syncOffset);
-      }
-    } catch { /* ignore */ }
+    const syncOffsetMs = getSyncOffsetMsSafe(videoId);
     const volume = video && Number.isFinite(video.volume) ? Math.max(0, Math.min(1, video.volume)) : 1;
     const playbackRate = video && Number.isFinite(video.playbackRate) && video.playbackRate > 0 ? video.playbackRate : 1;
     return {
@@ -144,7 +207,7 @@
       muted: !!(video && video.muted),
       playbackRate,
       syncOffsetMs,
-      lyrics: buildLyricsState(),
+      lyrics: buildLyricsState(videoId, syncOffsetMs),
       updatedAt: Date.now(),
     };
   };

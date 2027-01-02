@@ -62,3 +62,12 @@ test('音の大きさは再生中も読み直す(一時停止→再生で急に�
   // 同じ値なら属性を書かない(書くたびに拡張側の見張りが起きる)
   assert.match(bridge, /getAttribute\('data-ytmi-loudness'\) !== value/)
 })
+
+// 曲そのものの長さ(videoDetails.lengthSeconds)も同じ橋渡しから <html> に置く。
+// video.duration は連続再生で次の曲の先読み分まで伸びるので使えない。
+test('曲の長さはプレイヤー応答の lengthSeconds を曲 ID 付きで置く', () => {
+  const bridge = read('src/js/page/loudness-bridge.js')
+  assert.match(bridge, /response\?\.videoDetails\?\.lengthSeconds/)
+  assert.match(bridge, /data-ytmi-track-duration/)
+  assert.match(bridge, /getAttribute\('data-ytmi-track-duration'\) !== durationValue/)
+})

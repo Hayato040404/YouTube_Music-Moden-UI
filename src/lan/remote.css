@@ -72,22 +72,13 @@ html, body {
 
 [hidden] { display: none !important; }
 
-/* ── 背景(アートワークのメッシュ / ぼかしフォールバック) ── */
+/* ── 背景(拡張機能の BitChord MeshBackdrop と同じ) ── */
 #ytm-custom-bg {
   position: fixed;
   inset: 0;
   overflow: hidden;
-  background-color: #343438;
-  background-image: var(--bg-art, none);
-  background-size: cover;
-  background-position: center;
-  filter: saturate(140%) brightness(0.65);
-  transform: scale(1.2);
-}
-#ytm-custom-bg.no-art {
-  background-image: none;
-  filter: none;
-  transform: none;
+  background: #343438;
+  pointer-events: none;
 }
 #ytm-fluid-bg {
   position: absolute;
@@ -96,16 +87,13 @@ html, body {
   height: 100%;
   display: block;
   pointer-events: none;
-  opacity: 0;
-  transition: opacity 800ms ease;
 }
-#ytm-custom-bg.mesh-ready {
-  filter: none;
-  transform: none;
-  background-image: none;
-}
-#ytm-custom-bg.mesh-ready #ytm-fluid-bg {
-  opacity: 1;
+#ytm-fluid-bg.ytm-mesh-fallback::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0.06;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
 /* ── ルート ── */
@@ -381,17 +369,38 @@ html, body {
   flex-direction: column;
   flex: 1 1 0%;
   min-height: 0;
-  padding: 38vh 0 45vh;
+  padding: 50vh 0;
   margin: 0;
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: none;
   overscroll-behavior: contain;
-  mask-image: linear-gradient(180deg, transparent, #000 14%, #000 50%, transparent);
-  -webkit-mask-image: linear-gradient(180deg, transparent, #000 14%, #000 50%, transparent);
-  /* キャンバス背景が失敗しても歌詞エリアが白く飛ばないよう、暗めの背景を明示 */
-  background: rgba(0, 0, 0, 0.35);
+  mask-image: linear-gradient(180deg, transparent, #000 var(--lyrics-top-fade, 0px), #000 50%, transparent);
+  -webkit-mask-image: linear-gradient(180deg, transparent, #000 var(--lyrics-top-fade, 0px), #000 50%, transparent);
 }
+/* 歌詞を <am-lyrics> で描いている時(拡張の BitChord 表示と同じ) */
+#my-lyrics-container.am-mode {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+#my-lyrics-container.am-mode .lyrics-list,
+#my-lyrics-container.am-mode .bc-lyrics-empty {
+  display: none !important;
+}
+.bc-am-lyrics {
+  display: block;
+  flex: 1 1 0%;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  --am-lyrics-highlight-color: #fff;
+}
+am-lyrics.bc-am-lyrics { --bitchord-lyric-size: 26px; }
+@media (min-width: 980px) { am-lyrics.bc-am-lyrics { --bitchord-lyric-size: 30px; } }
+@media (min-width: 1320px) { am-lyrics.bc-am-lyrics { --bitchord-lyric-size: 36px; } }
+@media (min-width: 1680px) { am-lyrics.bc-am-lyrics { --bitchord-lyric-size: 42px; } }
 #my-lyrics-container::-webkit-scrollbar { display: none; }
 #my-lyrics-container.is-empty {
   padding: 0;
@@ -721,7 +730,7 @@ html, body {
   .bc-corner-tr { top: 14px; right: 14px; }
   .bc-corner-bl { bottom: 14px; left: 14px; }
   .bc-corner-br { right: 14px; bottom: 14px; }
-  #my-lyrics-container { padding: 32vh 0 40vh; }
+  #my-lyrics-container { padding: 44vh 0; }
   .bc-toast { bottom: 84px; }
 }
 

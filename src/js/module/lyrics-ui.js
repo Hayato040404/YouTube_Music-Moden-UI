@@ -3130,19 +3130,62 @@ const toLocalPlaybackTime = (rawTime) => {
   return Math.max(0, rawTime - offset);
 };
 
-// 連続再生(ギャップレス再生)では video.duration も前の曲のぶんが足された
-// 累積値になる(3分の曲の次に4分の曲が来ると 7:00)。曲内の長さは曲頭の
-// offset を引いて出す。offset が効かない(頭から掛け直された)時はそのまま。
+// 連続再生(ギャップレス再生)で累積するのは video.currentTime。
+// video.duration は曲ごとの長さではなく、MSE が先読みした次の曲の分まで伸びる
+// 「読み込み済みの終わり」になる(実機では 3 分の曲の次に 4 分の曲が来ると
+// 18 秒→数分と途中で伸び続けた)。曲そのものの長さはページ側の橋渡しが
+// videoDetails.lengthSeconds を曲 ID 付きで置くので、それを使う。橋渡しが
+// 無い環境(テストなど)だけ video.duration に落とす。
+// offset は再生位置を曲内時刻へ直す時だけ使い、duration からは引かない。
 const effectivePlaybackOffset = (video) => {
   const off = Number(timeOffset) || 0;
   if (!(off > 0) || !video || !Number.isFinite(video.currentTime)) return 0;
   return video.currentTime < off ? 0 : off;
 };
 
+const TRACK_DURATION_ATTR = 'data-ytmi-track-duration';
+const TRACK_DURATION_CACHE_LIMIT = 16;
+const _bridgeTrackDurations = new Map();
+let _activePlaybackTrackId = null;
+const readBridgeTrackDuration = () => {
+  let root = null;
+  try {
+    root = (typeof document !== 'undefined' && document && document.documentElement)
+      ? document.documentElement
+      : null;
+  } catch (e) {
+    root = null;
+  }
+  if (!root || typeof root.getAttribute !== 'function') return null;
+  const raw = root.getAttribute(TRACK_DURATION_ATTR);
+  if (raw === null || raw === undefined) return null;
+  const text = String(raw);
+  const sep = text.lastIndexOf(':');
+  const id = sep > 0 ? text.slice(0, sep) : '';
+  const secs = sep > 0 ? Number(text.slice(sep + 1)) : NaN;
+  if (id && Number.isFinite(secs) && secs > 0) {
+    if (_bridgeTrackDurations.get(id) !== secs) _bridgeTrackDurations.set(id, secs);
+    while (_bridgeTrackDurations.size > TRACK_DURATION_CACHE_LIMIT) {
+      const oldest = _bridgeTrackDurations.keys().next().value;
+      _bridgeTrackDurations.delete(oldest);
+    }
+  }
+  return { id, secs: Number.isFinite(secs) && secs > 0 ? secs : null };
+};
+
 const getLocalPlaybackDuration = (video) => {
   const v = video || document.querySelector('video');
+  const bridged = readBridgeTrackDuration();
+  if (bridged) {
+    // 曲の切り替わり直後は橋渡しがまだ前の曲を指していることがある。
+    // 今追っている曲の ID でキャッシュを引き、無ければ「まだ不明」として
+    // null を返す(累積した video.duration を曲の長さとして出さない)。
+    const trackId = _activePlaybackTrackId || bridged.id || '';
+    const secs = trackId ? _bridgeTrackDurations.get(trackId) : null;
+    return (Number.isFinite(secs) && secs > 0) ? secs : null;
+  }
   if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return null;
-  return Math.max(0, v.duration - effectivePlaybackOffset(v));
+  return v.duration;
 };
 
 const getCurrentPlaybackDuration = () => {
@@ -3151,6 +3194,60 @@ const getCurrentPlaybackDuration = () => {
   } catch (e) {
     return null;
   }
+};
+
+// ── 再生タイミングの診断(ytm_debug の時だけ) ────────────────
+// 自動再生で次の曲へ移った時の currentTime / duration / timeOffset を
+// 追えるようにする。通常は何もしない。
+const PLAYBACK_TRACE_LIMIT = 400;
+const _playbackTraceLines = [];
+let _playbackTraceSampler = null;
+const tracePlayback = (label, extra = {}) => {
+  let enabled = false;
+  try { enabled = typeof YTMLog !== 'undefined' && YTMLog.enabled; } catch (e) { /* 無効時は何もしない */ }
+  if (!enabled) return;
+  const v = document.querySelector('video');
+  let entry;
+  try {
+    const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const raw = v && Number.isFinite(v.currentTime) ? Number(v.currentTime.toFixed(3)) : null;
+    const dur = v && Number.isFinite(v.duration) ? Number(v.duration.toFixed(3)) : null;
+    const off = Number(timeOffset) || 0;
+    entry = {
+      at: Math.round(now),
+      label,
+      raw,
+      dur,
+      offset: Number(off.toFixed(3)),
+      local: raw === null ? null : Number(Math.max(0, raw - (raw < off ? 0 : off)).toFixed(3)),
+      lastEnd: Number.isFinite(_lastTrackEndRaw) ? Number(_lastTrackEndRaw.toFixed(3)) : null,
+      paused: v ? !!v.paused : null,
+      ready: v ? v.readyState : null,
+      ...extra,
+    };
+  } catch (e) {
+    entry = { label, error: String(e && e.message || e) };
+  }
+  const line = `[PlaybackTrace] ${JSON.stringify(entry)}`;
+  _playbackTraceLines.push(line);
+  if (_playbackTraceLines.length > PLAYBACK_TRACE_LIMIT) _playbackTraceLines.shift();
+  try { globalThis.__ytmiPlaybackTrace = _playbackTraceLines.slice(); } catch (e) { /* 参照できなくても続ける */ }
+  try { YTMLog.log(line); } catch (e) { /* 記録できなくても再生は続ける */ }
+};
+const startPlaybackTraceSampler = (ms = 3500) => {
+  let enabled = false;
+  try { enabled = typeof YTMLog !== 'undefined' && YTMLog.enabled; } catch (e) { /* 無効 */ }
+  if (!enabled) return;
+  if (_playbackTraceSampler) clearInterval(_playbackTraceSampler);
+  let left = Math.ceil(ms / 150);
+  _playbackTraceSampler = setInterval(() => {
+    tracePlayback('sample');
+    left -= 1;
+    if (left <= 0) {
+      clearInterval(_playbackTraceSampler);
+      _playbackTraceSampler = null;
+    }
+  }, 150);
 };
 
 // ── 動画モードの時刻合わせ(MV ⇔ 音源) ─────────────────────
@@ -3262,6 +3359,36 @@ const applyMovieTime = (tv, v) => {
 // はずがない。そういう時刻は前の曲のもの(動画がまだ前の曲の終わりを指している等)
 // なので、曲の頭として扱う。そのまま新しい歌詞を光らせると最後の行が選ばれ、歌詞が
 // 一番下まで飛んだ(自動で次の曲に移った時、報告)。シークしたら見張りをやめる。
+// 連続再生で次の曲へ移った時、本当の曲頭は前の曲の終わり
+// (前の曲の timeOffset + その曲の長さ)。メタデータの更新を待っている間に
+// currentTime が 1 秒ほど進んでから曲切り替えに気づくので、その時点の
+// currentTime を offset にすると、その分だけ曲内時刻が遅れて歌詞が遅れる。
+// 前の曲の終わりを控えておき、切り替わり直後の currentTime がその先なら
+// 遅れて進んだぶんを offset に含めない。
+let _lastTrackEndRaw = null;
+const TRACK_END_OFFSET_MAX_LAG_SEC = 15;
+const isNearPreviousTrackEnd = (currentTime, previousTrackEndRaw) => (
+  Number.isFinite(currentTime)
+  && Number.isFinite(previousTrackEndRaw)
+  && previousTrackEndRaw >= 5
+  && currentTime >= previousTrackEndRaw
+  && currentTime <= previousTrackEndRaw + TRACK_END_OFFSET_MAX_LAG_SEC
+);
+const rememberTrackEndRaw = (video, offset, force = false) => {
+  if (!video || !Number.isFinite(offset) || offset < 0) return;
+  const duration = (typeof getLocalPlaybackDuration === 'function')
+    ? getLocalPlaybackDuration(video)
+    : ((Number.isFinite(video.duration) && video.duration > 0) ? video.duration : null);
+  if (!Number.isFinite(duration) || duration <= 0) return;
+  const raw = Number(video.currentTime);
+  // 既に控えた曲の終わりに届いているなら、もう次の曲。切り替わり直後に
+  // 実 duration が伸びていても、前の曲の終わりを上書きしない。
+  if (!force && _lastTrackEndRaw !== null && Number.isFinite(raw) && raw >= _lastTrackEndRaw) {
+    return;
+  }
+  _lastTrackEndRaw = offset + duration;
+};
+
 let _trackStartGuardAt = 0;
 const TRACK_START_GUARD_SEC = 8;
 const TRACK_START_SLACK_SEC = 4;
@@ -9183,6 +9310,7 @@ function initLayout() {
       },
       // フルスクリーンバーの時刻とシークも、歌詞と同じ曲内時間に合わせる
       getPlaybackOffset: () => timeOffset,
+      getPlaybackDuration: () => getCurrentPlaybackDuration(),
     });
   }
   ensureMeaningSummaryDialog();
@@ -11172,9 +11300,11 @@ function startLyricRafLoop() {
         // currentTime が offset を下回ったら曲がリセットされたとみなし offset を解除。
         if (timeOffset > 0 && t < timeOffset) timeOffset = 0;
         t = toLocalPlaybackTime(t);
+        // この曲の終わりを控えておく(次の曲の曲頭を正確に出すため)
+        rememberTrackEndRaw(v, timeOffset);
         // 動画モードで対応表がある時は、MV の時刻を音源の時刻に直す
         t = applyMovieTime(t, v);
-        // duration も連続再生では累積するので、曲内の長さでクランプする
+        // duration は曲ごとの長さ。曲内の長さでクランプする
         const localDuration = getLocalPlaybackDuration(v);
         t = Math.max(0, t + (config.syncOffset / 1000));
         if (localDuration > 0) t = Math.min(t, localDuration);
@@ -11296,7 +11426,13 @@ document.addEventListener('playing', (e) => {
 document.addEventListener('seeked', (e) => {
   if (e.target.tagName !== 'VIDEO') return;
   const t = e.target.currentTime;
+  const rewoundToStart = typeof t === 'number' && timeOffset > 0 && t < timeOffset;
   if (typeof t === 'number' && timeOffset > 0 && t < timeOffset) timeOffset = 0;
+  if (rewoundToStart) {
+    // 頭から掛け直されたので、控えていた終わりも新しい曲頭に合わせ直す
+    _lastTrackEndRaw = null;
+    rememberTrackEndRaw(e.target, 0);
+  }
   // 自分で飛ばした先は、曲が変わってすぐでも正しい時刻
   _trackStartGuardAt = 0;
   for (const container of [ui.lyrics, PipManager.pipLyricsContainer]) {
@@ -12603,6 +12739,18 @@ const tick = async () => {
 
   let meta = getMetadata();
   if (!meta) return;
+  {
+    const traceKey = `${meta.title}///${meta.artist}`;
+    const traceVideoId = getCurrentVideoId() || '';
+    if (currentKey !== traceKey || (currentLyricsVideoId || '') !== traceVideoId) {
+      tracePlayback('tick-pending', {
+        oldKey: currentKey,
+        newKey: traceKey,
+        videoId: traceVideoId,
+        barTitle: document.querySelector(PLAYER_BAR_TITLE_SELECTOR)?.textContent || '',
+      });
+    }
+  }
   if (shouldWaitForSettledMetadata(meta, getCurrentVideoId() || '')) return;
   // 待ちきれずにプレイヤーバーの曲名へ切り替えた時は、読み直す
   meta = getMetadata() || meta;
@@ -12638,13 +12786,38 @@ const tick = async () => {
     //    (シークしてから Immersion を開くとズレる、という不具合の原因)。
     //    直前まで実際に再生を追えていた時だけ、連続再生の補正を適用する。
     const sawTransition = wasTrackingBefore && !isInitialLoad;
+    const previousTrackEndRaw = _lastTrackEndRaw;
     if (!sawTransition) {
       timeOffset = 0;
     } else if (Number.isFinite(currentTime) && currentTime >= 5) {
-      timeOffset = currentTime;
+      if (isNearPreviousTrackEnd(currentTime, previousTrackEndRaw)) {
+        timeOffset = previousTrackEndRaw;
+      } else {
+        timeOffset = currentTime;
+      }
     } else {
       timeOffset = 0;
     }
+    if (typeof tracePlayback === 'function') {
+      tracePlayback('track-change', {
+        oldKey: currentKey,
+        newKey: key,
+        videoId,
+        seenCurrentTime: currentTime,
+        previousTrackEndRaw,
+        chosenOffset: Number(timeOffset) || 0,
+        barTitle: document.querySelector(PLAYER_BAR_TITLE_SELECTOR)?.textContent || '',
+        sessionTitle: meta.title || '',
+      });
+    }
+    if (typeof startPlaybackTraceSampler === 'function') startPlaybackTraceSampler();
+    // 次の曲へ移る時に使う「この曲の終わり」を新しい曲のものへ更新する。
+    // 先に追跡中の曲 ID を切り替え、橋渡しの曲別 duration を使えるようにする。
+    if (typeof _activePlaybackTrackId !== 'undefined' && typeof videoId === 'string') {
+      _activePlaybackTrackId = videoId || null;
+    }
+    _lastTrackEndRaw = null;
+    rememberTrackEndRaw(v, timeOffset, true);
     // 途中から開いた時(見届けていない)は、今の位置がそのまま正しい
     _trackStartGuardAt = sawTransition ? performance.now() : 0;
 
@@ -12767,6 +12940,8 @@ const tick = async () => {
       // 同じ曲のままジャケットだけ変わった(動画→曲で MV のサムネイルが残っていた)
       updateArtworkUI(meta);
     }
+    // 同じ曲のまま duration が後から届いた時も、曲の終わりを控え直す
+    rememberTrackEndRaw(document.querySelector('video'), timeOffset);
     // 縦長の窓で名前だけになっていたアーティスト名を、リンクに戻す
     if (_artistLinkPendingKey === currentKey && barHasArtistLinks()) updateArtistLink(meta);
   }
@@ -13461,9 +13636,15 @@ const setupTickDrivers = () => {
     _tickDriversReady = true;
     requestImmersionTick = scheduleTick;
     PlayerBar.configure({ offset: () => timeOffset, canMinimize: canMinimizeImmersion, minimize: minimizeImmersion });
+    PlayerBar.configure({ duration: () => getCurrentPlaybackDuration() });
     ['loadedmetadata', 'emptied', 'play', 'durationchange'].forEach(type => {
       document.addEventListener(type, (e) => {
         if (e.target instanceof HTMLMediaElement) scheduleTick();
+      }, true);
+    });
+    ['loadstart', 'loadedmetadata', 'durationchange', 'emptied', 'play', 'playing', 'pause', 'seeking', 'seeked', 'ended'].forEach(type => {
+      document.addEventListener(type, (e) => {
+        if (e.target instanceof HTMLMediaElement) tracePlayback(`video:${type}`);
       }, true);
     });
   }
@@ -13536,4 +13717,25 @@ const setupObserver = () => {
   ensureModeToggle(true);
 
   tick();
+};
+
+// LAN リモートへ送る、いまの歌詞の TTML。拡張の BitChord 表示 (am-lyrics) と
+// 同じものを作る。未対応の環境では空文字を返し、リモートは行だけの表示に落ちる。
+globalThis.YTMImmersionBuildLanTtml = () => {
+  try {
+    if (typeof lyricsData === 'undefined' || !Array.isArray(lyricsData) || !lyricsData.length) return '';
+    if (typeof LyricsTtml === 'undefined') return '';
+    const isAppleTtml =
+      typeof lastRawLyricsText === 'string' &&
+      /<tt\b/i.test(lastRawLyricsText) &&
+      !config.syncOffset;
+    if (isAppleTtml) return lastRawLyricsText;
+    return LyricsTtml.fromYtmLines(lyricsData, {
+      hasTimestamp: !!hasTimestamp,
+      resolveDyn: (l) => l?._resolvedDyn || null,
+      language: config.mainLang || 'en',
+    });
+  } catch {
+    return '';
+  }
 };
